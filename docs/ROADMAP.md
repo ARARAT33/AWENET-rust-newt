@@ -8,7 +8,7 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Done — maintained in CI |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | Done — maintained in CI |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — primitives and multi-process smoke exist; durable remote ACK, remote-only recovery and repair acceptance remain open |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
 | 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — themes, command palette and live HUD shipped |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
@@ -18,6 +18,8 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 
 ## Next up
 
+- Storage replication correctness: random one-use request IDs, authenticated ACK-sender binding, durable-only replica counts, atomic placement manifests, and remote-only recovery after source loss
+- Wire measured peer RTT/jitter/loss into the Node transport, /api/status, and bilingual Network UI; distinguish discovered peers, active connections and transport ACKs
 - Federation UX tour with two live nodes and recorded evidence
 - ONECOIN consensus run on three independent nodes with published transcripts
 - Release binaries for Linux, macOS and Windows with clean-machine verification
