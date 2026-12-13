@@ -222,8 +222,7 @@ impl LatencyTable {
             .peers
             .iter()
             .min_by(|a, b| {
-                (a.1.last_updated_tick, a.0.as_str())
-                    .cmp(&(b.1.last_updated_tick, b.0.as_str()))
+                (a.1.last_updated_tick, a.0.as_str()).cmp(&(b.1.last_updated_tick, b.0.as_str()))
             })
             .map(|(k, _)| k.clone());
         if let Some(key) = victim {
