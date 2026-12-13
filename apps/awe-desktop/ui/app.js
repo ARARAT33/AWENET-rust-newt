@@ -234,7 +234,7 @@ function bind(k){
  const vdc=document.getElementById("videoCall");if(vdc)vdc.onclick=()=>startCall("video");
  const hc=document.getElementById("hangupCall");if(hc)hc.onclick=()=>stopCall();
  const sr=document.getElementById("storeRefresh");if(sr)sr.onclick=()=>render("store");
- const up=document.getElementById("uploadStorage");if(up)up.onclick=async()=>{const file=document.getElementById("storageFile").files[0],box=document.getElementById("storageUploadResult");if(!file)return toast("Choose a file first");if(file.size>64*1024*1024)return toast("Maximum upload size is 64 MB");up.disabled=true;try{const buf=await file.arrayBuffer(),bytes=new Uint8Array(buf);let hex="";for(const b of bytes)hex+=b.toString(16).padStart(2,"0");const r=await api("/api/storage/put",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:file.name,data_hex:hex})});box.textContent="Stored: "+r.file_id+" · "+r.status+" · "+(r.sent_remote||0)+" remote replica transfers";document.getElementById("downloadFileId").value=r.file_id;await refresh();render("storage")}catch(e){box.textContent="Upload failed: "+e.message}finally{up.disabled=false}};
+ const up=document.getElementById("uploadStorage");if(up)up.onclick=async()=>{const file=document.getElementById("storageFile").files[0],box=document.getElementById("storageUploadResult");if(!file)return toast("Choose a file first");if(file.size>64*1024*1024)return toast("Maximum upload size is 64 MB");up.disabled=true;try{const buf=await file.arrayBuffer(),bytes=new Uint8Array(buf);let hex="";for(const b of bytes)hex+=b.toString(16).padStart(2,"0");const r=await api("/api/storage/put",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:file.name,data_hex:hex})});const resultText=summarizeStorageUpload(r);document.getElementById("downloadFileId").value=r.file_id;await refresh();render("storage");const resultBox=document.getElementById("storageUploadResult");if(resultBox)resultBox.textContent=resultText}catch(e){box.textContent="Upload failed: "+e.message}finally{up.disabled=false}};
  const dl=document.getElementById("downloadStorage");if(dl)dl.onclick=async()=>{const id=document.getElementById("downloadFileId").value.trim(),box=document.getElementById("storageDownloadResult");if(!/^[0-9a-fA-F]{64}$/.test(id))return toast("Enter a valid 64-hex file ID");dl.disabled=true;try{const r=await api("/api/storage/get?file_id="+encodeURIComponent(id));const raw=r.data_hex||"";const bytes=new Uint8Array(raw.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(raw.slice(i*2,i*2+2),16);const blob=new Blob([bytes],{type:"application/octet-stream"}),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=r.filename||"awep2p-file";a.click();URL.revokeObjectURL(a.href);box.textContent="Reconstructed and downloaded: "+r.filename+" · "+r.size+" bytes"}catch(e){box.textContent="Download failed: "+e.message}finally{dl.disabled=false}};
  const hb=document.getElementById("healthBtn");if(hb)hb.onclick=async()=>{const box=document.getElementById("healthResult");try{const x=await api("/api/health");box.innerHTML='<span class="status"><i></i>Health check passed</span><div class="detail" style="margin-top:8px">'+esc(JSON.stringify(x))+'</div>'}catch(e){box.textContent="Health check failed: "+e.message}};
   const gen=async(kind,payload)=>{try{const r=await api("/api/federation/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind,...payload})});if(r.status!=="generated")throw new Error(r.error||"generation failed");const blob=new Blob([r.content],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=r.filename;a.click();URL.revokeObjectURL(a.href);toast("Generated "+r.filename)}catch(e){toast("Generation failed: "+e.message)}};
@@ -276,6 +276,42 @@ async function loadStore(){
   });
  }catch(e){box.innerHTML='<div class="empty">AWEStore unavailable: '+esc(e.message)+'</div>'}
 }
+function summarizeStorageUpload(result) {
+  const failures = Array.isArray(result && result.failures) ? result.failures : [];
+  const ackWarnings = failures.filter((item) =>
+    item && typeof item.warning === "string" && /ack not confirmed/i.test(item.warning)
+  );
+  const errors = failures.filter((item) => item && typeof item.error === "string");
+  const otherWarnings = failures.filter((item) =>
+    item && typeof item.warning === "string" && !/ack not confirmed/i.test(item.warning)
+  );
+  const remoteTransfers = Number.isSafeInteger(Number(result && result.sent_remote))
+    ? Math.max(0, Number(result.sent_remote))
+    : 0;
+  const ackResponses = Math.max(0, remoteTransfers - ackWarnings.length);
+  const localWrites = Number.isSafeInteger(Number(result && result.stored_local))
+    ? Math.max(0, Number(result.stored_local))
+    : 0;
+  const status = result && result.status;
+  const fileId = result && typeof result.file_id === "string" ? result.file_id : "unknown file";
+  const evidence = `${localWrites} local shard writes; ${ackResponses} remote ACK responses received (not peer-bound); ${ackWarnings.length} remote ACKs unknown; verified remote replicas: not established.`;
+
+  if (errors.length || status === "partial") {
+    return `Partial upload: ${fileId} · ${evidence} ${errors.length} transfer failures.`;
+  }
+  if (ackWarnings.length || otherWarnings.length) {
+    return `Upload completed with unverified remote state: ${fileId} · ${evidence}`;
+  }
+  if (status === "stored") {
+    if (ackResponses > 0) return `Upload accepted: ${fileId} · ${evidence}`;
+    if (localWrites > 0) {
+      return `Stored locally: ${fileId} · ${localWrites} local shard writes; no remote durability is confirmed.`;
+    }
+    return `No durable placement confirmed: ${fileId} · ${evidence}`;
+  }
+  return `Upload status unknown: ${fileId} · ${evidence}`;
+}
+
 function toast(t){const e=document.createElement("div");e.className="toast";e.setAttribute("role","status");e.textContent=t;e.style="position:fixed;right:22px;bottom:22px;background:#111829;color:#fff;padding:11px 15px;border-radius:9px;font-size:11px;z-index:10";document.body.appendChild(e);setTimeout(()=>e.remove(),2200)}
 navs.forEach(n=>n.addEventListener("click",e=>{e.preventDefault();render(n.dataset.view)}));
 (async()=>{render("dashboard");await refresh();render("dashboard");setInterval(async()=>{await refresh();if(title.textContent===pages.dashboard[0])render("dashboard")},5000);setInterval(pollCallSignals,1000)})();

@@ -124,3 +124,52 @@ The Security Audit workflow now runs tests even after an advisory failure, as in
 
 The new frontend test job is a meaningful UI gate, not proof of complete UI behavior: only locale re-render and AWE file-ID route guarding are currently covered. Browser rendering, auth/error states, offline behavior, accessibility, and API-to-view flows still need broader tests.
 
+
+
+## 2026-12-13 - Run 53: truthful storage-upload status and main audit
+
+### Repository baseline and operating constraints
+
+- Re-inspected the actual default branch and full repository tree. Default branch is `main`; starting HEAD for this run was `3fd8f601443ab875dc1ea196193cdfa7a2209a5f`. The tree has 268 entries, 152 branches, 18 open pull requests (all Draft), and no open non-PR issues. No branch was created, checked out, pushed, deleted, or used; no PR was created.
+- Main is not protected (the branch object reports `protected: false`); the ruleset list is empty. The GitHub App connection cannot read the branch-protection endpoint (403), so no protection change was attempted.
+- The local container has Node 22.16.0 but no `cargo` or `rustc`; a depth-1 clone failed because the container could not resolve `github.com`. No local Rust build or test is claimed.
+- The existing `docs/AI-DEVELOPMENT-LOG.md` was read before this entry was appended.
+
+### Whole-product audit highlights
+
+- The workspace is a two-member Rust workspace: `core` and `apps/awe-node`. The main runtime is still concentrated in `apps/awe-node/src/main.rs` (about 352 KB / 7,267 lines) and `apps/awe-node/src/economy_api.rs` (about 121 KB / 3,325 lines). These are the highest-priority future modularization targets, but no broad refactor was attempted without Rust validation.
+- The desktop product is served from `apps/awe-desktop/ui`; the Tauri shell is in `apps/awe-app/src-tauri`; platform adapters exist for Windows, Linux, Android and AWEOS. The readiness checklist correctly keeps real service lifecycle, Android JNI and clean-machine install as open gates.
+- The current product readiness document explicitly says the three-process smoke does not yet prove remote-only storage reconstruction after source loss. The current network/data-plane message types exist, but they are not themselves proof of remote durable placement.
+- `core/src/host.rs` verifies manifest signatures, content hashes, owner continuity and rollback sequence. The current Site Manifest hardening work in the prior history is present on main; no duplicate implementation was added.
+
+### Coherent vertical slice: storage upload result truthfulness
+
+Source audit reconfirmed a critical backend trust-boundary gap in `apps/awe-node/src/main.rs`:
+
+- `PendingAcks` is still a map from request ID to `StorageShardAck` only; it does not retain the expected peer identity.
+- The stream-200 dispatcher receives the transport-authenticated `sender`, but the ACK branch inserts the ACK by request ID without comparing that sender to the peer selected for the transfer.
+- Upload request IDs are deterministic BLAKE3 values derived from file ID, shard index, target and second-resolution time rather than random one-use nonces.
+- A missing application ACK is recorded as a warning while the remote job still returns count 1; the aggregate can therefore return `status: stored` and increment `sent_remote` without a matching durable application ACK.
+- The placement manifest is written with plain `fs::write`; directory creation and manifest-write errors are ignored.
+- The receiver does persist the shard with `LocalNodeStore.put` before sending its application ACK, but the sender-side accounting and peer binding are not yet trustworthy.
+
+This run made a focused desktop-side correction rather than an unvalidated Rust backend edit:
+
+- `apps/awe-desktop/ui/app.js` now interprets the response's ACK warning/error entries and never labels unbound ACK responses as verified replicas. It explicitly says remote ACK responses are not peer-bound and that verified remote replicas are not established until the backend enforces that binding.
+- The upload result is restored into the newly rendered storage screen after refresh; previously the code wrote to the old DOM node and immediately re-rendered the screen, losing the user's result.
+- `apps/awe-desktop/ui/tests/storage-upload-status.test.js` adds five contract tests for missing ACKs, ACK responses without peer binding, local-only success, partial failures, and result persistence after re-render.
+- `docs/PRODUCT-READINESS-GATES.md` now states that `sent_remote`, transport receipt and unbound ACK responses must never be displayed as verified replicas.
+
+### Validation and current CI evidence
+
+- The modified `app.js` parses in the available V8 runtime; the extracted status helper was exercised against missing-ACK, unbound-ACK, local-only and partial-failure cases. The repository test is also covered by the existing `npm run test:ui` wildcard.
+- Latest Workspace CI run at this audit point: [#49106455290](https://github.com/ARARAT33/AWENET/actions/runs/49106455290), head `b619d0e6d15c47d13bb4eaf6d0716c1d52711d27`. Ubuntu formatting, workspace build, all tests, product smoke and Clippy passed; frontend syntax/UI contracts and architecture checks passed. Windows formatting, build and workspace tests passed; the Windows product smoke was still running at the time of this entry.
+- [Security Audit #49106687865](https://github.com/ARARAT33/AWENET/actions/runs/49106687865) failed with one vulnerability (`curve25519-dalek 4.1.3`, `RUSTSEC-2026-0620`) and nine allowed warnings. Its `cargo test --locked --workspace` step failed before compilation because the committed lockfile is stale.
+- The audit uploaded lockfile candidate artifact [16673176622](https://github.com/ARARAT33/AWENET/actions/runs/49106687865/artifacts/16673176622). I downloaded and inspected it: the candidate resolves 350 packages versus 358 in the committed lockfile (83 package versions added, 91 removed). It keeps `curve25519-dalek 4.1.3` and `serde_json 1.0.157`. The candidate is not committed because the exact candidate has not yet been re-run with `--locked` on both platforms; broad lockfile replacement without that evidence would be unsafe.
+- The most recent completed full Rust validation remains [#49104853940](https://github.com/ARARAT33/AWENET/actions/runs/49104853940) on commit `8eef1ba`: Ubuntu 661 core tests, 20 node tests, 4 smoke tests; Windows 657 core tests, 20 node tests, 4 smoke tests; Clippy and builds passed. Later UI-only changes have their own frontend CI, but the latest Windows smoke result above was still in progress at audit time.
+
+### Remaining blocker and next step
+
+- The backend storage ACK fix remains release-blocking: use CSPRNG 128-bit one-use IDs; register expected peer/file/index/hash before send; accept ACK only from the expected transport-authenticated peer; consume once; reject late/duplicate/wrong-peer ACKs; count only distinct peer-bound durable ACKs; atomically persist placement metadata and fail the upload when manifest persistence fails.
+- Add wrong-peer, replay, duplicate-ID and lost-ACK tests, then a three-independent-process test that stops the source before reconstructing using only remote verified shards.
+- Do not change Rust source until a Rust toolchain or a reproducible CI-driven validation path is available. No Rust result is inferred from the UI checks.
