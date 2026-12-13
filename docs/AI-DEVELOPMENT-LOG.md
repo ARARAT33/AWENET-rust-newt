@@ -195,3 +195,17 @@ A deeper dispatcher audit found a more immediate data-plane blocker than the pre
 Next Rust fix, when a reproducible Rust validation environment is available: payload-aware demultiplexing on stream 200. Consume the frame as consensus only when `OnecoinConsensusMessage::decode` succeeds; otherwise allow the storage ACK/request/transfer decoders to run. Add tests for each storage message and consensus message, and keep the existing wire ID for compatibility rather than renumbering without a migration plan. Then implement the previously specified random request IDs, expected-peer binding, one-use ACK consumption, truthful durable counts, and atomic placement-manifest persistence.
 
 No Rust source was changed in this run because the local environment still lacks `cargo`/`rustc`. The source audit and frontend fix are real; remote storage replication is not claimed as working.
+
+
+### Follow-up: Messenger and native-platform integration audit
+
+The same main-only audit also checked the remaining user-facing verticals rather than assuming that source modules are wired into product flows:
+
+- `apps/awe-node/src/main.rs` `/api/messenger/send` constructs a JSON `awe.messenger.v1` envelope with a plaintext `text` field and sends it on stream 100. The receiver parses that plaintext field and records a local `delivered` item. Repository code search found no runtime use of `MessageEnvelope::encrypt`; the encryption primitive exists in `core/src/messenger.rs` but is not connected to the API/dispatcher path. Node-to-node AEAD protects the transport hop, not the user-to-user content from relay nodes.
+- The sender reports `sent` after transport send; there is no recipient application ACK path that updates the sender's durable delivery state. The receiver's local `delivered` log entry is not a remote acknowledgement.
+- The desktop call UI uses a public STUN server only. ICE candidate send failures are swallowed with `.catch(()=>{})`; there is no TURN/relay fallback or independent-device media acceptance evidence.
+- `apps/awe-app/src-tauri/src/lib.rs` starts `awe-node` with `Command::new(...).spawn()`, discards the child handle, and ignores spawn errors. There is no coordinated health monitor, stop/restart, or shutdown path in this file.
+- `platforms/android/AweNodeService.kt` declares `nativeStartNode`, `nativeStopNode`, and `nativeGetNodeStatus`, but repository code search found no `JNIEnv` or matching Rust JNI exports. A successful Android package build would therefore not prove that the service can start the Rust node.
+- `platforms/windows/service.rs` generates an `sc create` command; `platforms/linux/daemon.rs` generates a systemd unit. Neither file implements service installation, process supervision or local IPC. `platforms/aweos/integration.rs` currently constructs a `Node` wrapper but does not bind actual OS lifecycle/providers.
+
+The readiness gate and roadmap now state these gaps explicitly. These layers were not changed in source because this container has no Rust toolchain; no native-device or call readiness is claimed.

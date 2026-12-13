@@ -46,6 +46,8 @@ Check an item only when code and repeatable evidence demonstrate it.
 
 ## Messenger
 - [ ] Delivery state requires remote acknowledgement.
+- [ ] User-to-user messages use `MessageEnvelope` encryption with recipient-bound session keys; node-to-node transport encryption alone is not end-to-end privacy.
+- [ ] `Delivered` requires a recipient application ACK bound to sender, recipient, message ID and durable inbox persistence; transport ACK is only `Sent`.
 - [ ] Offline delivery, retry, duplicate suppression, and recovery are tested.
 - [ ] Attachments use verified transfer and bounded storage.
 - [ ] Voice/video are advertised only when encrypted media transport works end to end.

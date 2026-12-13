@@ -10,10 +10,10 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 | 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Done — maintained in CI |
 | 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — local storage works; remote storage dispatch is currently blocked by the shared stream-200 consensus branch; peer-bound durable ACK, remote-only recovery and repair acceptance remain open |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
-| 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — themes, command palette and live HUD shipped |
+| 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — UI flows exist, but `/api/messenger/send` still sends plaintext message JSON inside node-to-node transport encryption; core `MessageEnvelope` E2E encryption and recipient durable ACK are not wired into that route; independent-device calls remain unverified |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
 | 6. ONECOIN economy | Ledger, wallet transfers, exchange, contribution tiers | In progress — consensus runtime shipped, multi-node validation pending |
-| 7. Platform reach | Linux daemon, Windows service, Android, AWEOS | Partial — platform boundaries enforced in CI |
+| 7. Platform reach | Linux daemon, Windows service, Android, AWEOS | Partial — Tauri drops the sidecar child handle; Android JNI declarations have no Rust exports; Windows/Linux code generates service templates but does not manage lifecycle; AWEOS remains a Node wrapper |
 | 8. Release acceptance | Clean-machine release tests, independent-node evidence, published binaries | Open — tracked in REAL-NETWORK-TEST.md |
 
 ## Next up

@@ -46,6 +46,12 @@ Delivery states are not interchangeable:
 
 Product APIs and the UI must preserve the lifecycle distinction: `queued`, `sent`, `received`, `verified`, `durable`, and `replicated`. User-visible labels must not collapse these into a single `delivered` or `stored` state.
 
+## Messenger and calls
+
+- Node-to-node transport encryption is not end-to-end user-message encryption. User payloads must use the shared `MessageEnvelope` encryption state machine with recipient-bound keys so relay nodes cannot read message content.
+- `Sent` means the sender's transport accepted the frame. `Delivered` requires a recipient-side application ACK after identity, recipient, message ID, replay/idempotency and durable inbox checks.
+- Call signaling failures must be visible to the user; ICE candidates may not be silently dropped. Voice/video readiness requires independent-device media tests across direct and relayed/NAT-constrained paths.
+
 ## Freedom
 
 AWEp2P is a reference implementation, not a lock-in requirement. A compatible implementation can replace its UI, storage engine, scheduler or internal services while remaining an AWENET node. The compatibility boundary is the versioned protocol plus signed identity/resource rules.
