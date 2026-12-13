@@ -38,6 +38,7 @@ Delivery states are not interchangeable:
 
 - A transport `Control::DataAck` confirms that the receiver accepted a frame into its bounded in-memory inbox. It does **not** prove that an application handler processed the payload, that an object was verified, or that data reached durable storage.
 - A storage replica is counted only after the receiving node verifies the shard's content hash and completes its atomic content-addressed write, then returns an application-level `StorageShardAck`.
+- Shared numeric stream IDs must be demultiplexed by a strict, versioned message envelope. A failed decoder for one protocol must not consume a frame belonging to another protocol.
 - The sender must bind that ACK to the authenticated peer that was selected for the placement, plus a random one-use request ID, file ID, shard index and expected object hash. A peer's self-asserted sender field is not sufficient; the transport-authenticated inbox sender is authoritative.
 - A missing, late, replayed or mismatched ACK means the replica is **unknown/pending**, not stored. A transport write or queue acceptance must never increment durable replica counts.
 - Placement manifests are committed atomically and contain only confirmed distinct peers. Manifest persistence failure is a failed/partial operation, not a successful upload.

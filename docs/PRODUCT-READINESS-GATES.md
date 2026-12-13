@@ -25,6 +25,7 @@ Check an item only when code and repeatable evidence demonstrate it.
 - [ ] Upload sends actual shards to remote authenticated peers.
 - [ ] Shards are acknowledged only after integrity verification and durable write.
 - [ ] A `StorageShardAck` is accepted only from the expected authenticated peer and is bound to a random one-use request ID, file ID, shard index and content hash.
+- [ ] Stream 200 payloads are explicitly demultiplexed: valid consensus envelopes are handled as consensus, while storage ACK/request/transfer frames reach the storage handler; no earlier branch unconditionally consumes shared-stream frames.
 - [ ] Desktop upload results do not treat `sent_remote`, transport receipt, or unbound application ACK responses as verified replicas; they report these as unverified until the ACK is matched to the expected authenticated peer and durable object hash.
 - [ ] Missing, late or mismatched application ACKs remain pending/unknown; they never increase verified replica counts or produce a `stored` result.
 - [ ] Placement manifests are atomically persisted; manifest-write errors fail the upload and no unverified placement is committed.

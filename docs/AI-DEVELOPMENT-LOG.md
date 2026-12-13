@@ -173,3 +173,25 @@ This run made a focused desktop-side correction rather than an unvalidated Rust 
 - The backend storage ACK fix remains release-blocking: use CSPRNG 128-bit one-use IDs; register expected peer/file/index/hash before send; accept ACK only from the expected transport-authenticated peer; consume once; reject late/duplicate/wrong-peer ACKs; count only distinct peer-bound durable ACKs; atomically persist placement metadata and fail the upload when manifest persistence fails.
 - Add wrong-peer, replay, duplicate-ID and lost-ACK tests, then a three-independent-process test that stops the source before reconstructing using only remote verified shards.
 - Do not change Rust source until a Rust toolchain or a reproducible CI-driven validation path is available. No Rust result is inferred from the UI checks.
+
+
+### Follow-up: main commit and critical stream-200 dispatch collision
+
+Main-only commit for this run: `7cd0711c7e1feed545249df26b4a8e0c81157507` (`fix(ui): report storage ACK evidence truthfully`). It changes `apps/awe-desktop/ui/app.js`, adds `apps/awe-desktop/ui/tests/storage-upload-status.test.js`, and updates the readiness gate and this log. The commit was created directly on `main` with an expected-head check; no branch or PR was created.
+
+- The frontend job in [Workspace CI #49108020046](https://github.com/ARARAT33/AWENET/actions/runs/49108020046) passed: all desktop JS syntax checks, all 7 UI tests, and Tauri/package JSON validation. Architecture integrity passed. Ubuntu and Windows formatting and workspace builds passed; Rust tests were still running at the time of this follow-up.
+- [Security Audit #49108020079](https://github.com/ARARAT33/AWENET/actions/runs/49108020079) failed with the same one Curve25519 vulnerability and nine allowed warnings. Its `cargo test --locked --workspace` again failed before compilation because `Cargo.lock` needs updating. It uploaded a second candidate artifact (ID `16673532470`); no lockfile replacement was made.
+- [Cross-Platform Product #49108020077](https://github.com/ARARAT33/AWENET/actions/runs/49108020077) was still building Android and desktop targets; no package result is claimed.
+
+A deeper dispatcher audit found a more immediate data-plane blocker than the previously recorded ACK-sender gap:
+
+- `core/src/data_plane.rs` declares `STORAGE_STREAM = 200`.
+- `core/src/onecoin_consensus_runtime.rs` also declares `ONECOIN_CONSENSUS_STREAM = 200`.
+- `apps/awe-node/src/main.rs` handles `if stream == ONECOIN_CONSENSUS_STREAM` before the storage handler. That branch unconditionally executes `continue`, including when the consensus runtime is absent (`None => Ok(Vec::new())`) or consensus decoding fails.
+- The storage handler later checks `if stream != STORAGE_STREAM` and processes `StorageShardAck`, `StorageShardRequest` and `StorageShardTransfer`. Because both constants are 200, those frames are consumed by the earlier consensus branch and never reach storage.
+- Consequently, local storage remains usable, but the current remote storage upload, retrieval and repair paths on stream 200 are not operational. The upload endpoint's warning-only accounting can mask this; the new UI now avoids calling those transfers verified replicas, but it does not repair the backend dispatch.
+- Other declared streams are 201 (ONECOIN transfer), 202 (verifier), 203 (marketplace), 204 (Network Control), and 205 (User Registry); Messenger uses 100. The 200 collision is confirmed by repository-wide GitHub code search.
+
+Next Rust fix, when a reproducible Rust validation environment is available: payload-aware demultiplexing on stream 200. Consume the frame as consensus only when `OnecoinConsensusMessage::decode` succeeds; otherwise allow the storage ACK/request/transfer decoders to run. Add tests for each storage message and consensus message, and keep the existing wire ID for compatibility rather than renumbering without a migration plan. Then implement the previously specified random request IDs, expected-peer binding, one-use ACK consumption, truthful durable counts, and atomic placement-manifest persistence.
+
+No Rust source was changed in this run because the local environment still lacks `cargo`/`rustc`. The source audit and frontend fix are real; remote storage replication is not claimed as working.

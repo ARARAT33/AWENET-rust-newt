@@ -8,7 +8,7 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Done — maintained in CI |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — primitives and multi-process smoke exist; durable remote ACK, remote-only recovery and repair acceptance remain open |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — local storage works; remote storage dispatch is currently blocked by the shared stream-200 consensus branch; peer-bound durable ACK, remote-only recovery and repair acceptance remain open |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
 | 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — themes, command palette and live HUD shipped |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
