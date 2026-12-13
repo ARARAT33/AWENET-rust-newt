@@ -46,7 +46,13 @@ These commits were made directly to `main`, after re-reading the branch head and
 - `184db3bf9a2de0af3f75eb07d8321589bddf0ddd` — changed `.github/workflows/format.yml` to a read-only `cargo fmt --all -- --check` job; removed the automatic formatting commit/push and reduced contents permission to read-only.
 - `fb45d8d6f18bd1de3e5675fc93685aca0ef16462` — added `workflow_dispatch` to `.github/workflows/security-audit.yml` and made the workspace test step run with `if: always()`, so a failed advisory audit no longer skips tests.
 
-The updated format workflow YAML parsed successfully with PyYAML 6.0.3. No Actions run was observed for these API-created commits, and a manual dispatch could not be confirmed. Therefore the current main tree after these commits is not yet validated by a fresh Workspace CI or Security Audit run.
+The updated format workflow YAML parsed successfully with PyYAML 6.0.3. Follow-up CI evidence is now available:
+- [AWEp2P Workspace CI #49104853940](https://github.com/ARARAT33/AWENET/actions/runs/49104853940) completed successfully on `main` at `8eef1ba043fd5338bf239a6e5a4e986c4e55e1bb`. Ubuntu passed formatting, workspace build, 661 core tests, 20 Node tests, 4 product-smoke tests and Clippy. Windows passed formatting, workspace build, 657 core tests, 20 Node tests, 4 product-smoke tests and Clippy. Architecture checks passed on both.
+- The Rust source tree at current main is unchanged from that tested commit; the commits after it changed workflows, documentation and desktop JavaScript only.
+- [Rust Format Check #49105317028](https://github.com/ARARAT33/AWENET/actions/runs/49105317028) passed on `184db3bf`.
+- The later frontend job on `b619d0e6` passed all desktop JavaScript `node --check` checks, both UI contract tests and Tauri/package JSON parsing. The overall Workspace CI Rust jobs are still running.
+- [Security Audit #49105751140](https://github.com/ARARAT33/AWENET/actions/runs/49105751140) failed with the Curve25519 advisory and nine allowed warnings. Its new `if: always()` behavior did run the tests after the audit failure, but `cargo test --locked --workspace` failed because Cargo reports that `Cargo.lock` needs updating. Do not remove `--locked`; generate and inspect a lockfile candidate, then commit the reviewed result.
+- The current [Security Audit #49106455291](https://github.com/ARARAT33/AWENET/actions/runs/49106455291) is still installing `cargo-audit`; the latest cross-platform run is queued. No final result is claimed for either.
 
 ### CI evidence recovered from the actual main history
 
@@ -93,5 +99,17 @@ Required fix before claiming replicated storage: random 128-bit request IDs; pen
 - `docs/AWENET-ARCHITECTURE.md` now distinguishes transport inbox ACKs from durable storage ACKs and defines replica/telemetry evidence semantics.
 - `docs/ROADMAP.md` now marks the data plane as in progress until durable remote ACK, remote-only recovery and repair acceptance are demonstrated.
 
-No Rust source was changed in this run: the environment lacks a Rust toolchain and could not clone the repository, and no fresh main-HEAD CI run was confirmed. This deliberately avoids pushing uncompiled storage/network changes. The next implementation priority is storage ACK sender binding and truthful durable-replica accounting, followed by remote-only three-process recovery; peer latency wiring comes after that trust boundary is corrected.
+No Rust source was changed in this run. The local environment lacks a Rust toolchain and could not clone the repository; Rust validation was obtained from the GitHub runners. The storage ACK and manifest correctness findings remain unpatched because changing that Rust path without a local reproducible build and the required remote-ACK tests would be unsafe. The next implementation priority is storage ACK sender binding and truthful durable-replica accounting, followed by remote-only three-process recovery; peer latency wiring comes after that trust boundary is corrected.
+
+### Follow-up: desktop localization and Browser syntax regression
+
+- `723638133827f529eb5419f4f064e903263e9ad0` fixed `apps/awe-desktop/ui/i18n.js`: the old refresh selector searched only for active anchors, while `index.html` uses `.sidebar .nav` buttons. Locale switching now re-clicks the active button and re-renders the selected screen.
+- The same commit added `apps/awe-desktop/ui/tests/i18n.test.js`, `test:ui` in `apps/awe-app/package.json`, and a Workspace CI frontend job that runs `node --check` on every desktop JS file, the UI tests, and JSON parsing for the Tauri configs.
+- The first frontend run exposed a pre-existing syntax error in `apps/awe-desktop/ui/app.js`: the `awe://fid-...` branch dereferenced `awe[1]` without guarding the regex match, leaving the surrounding braces unbalanced. `a5d89e60666185a0ff8fb0ae134beedbc054bfbf` added the missing `if (awe) {` guard.
+- The first regression test itself had an over-escaped whitespace regex. `b619d0e6d15c47d13bb4eaf6d0716c1d52711d27` corrected the test. The frontend job on this commit passed: all JS syntax checks, 2/2 UI contract tests, and Tauri JSON validation.
+- The first UI contract test verifies Armenian/English locale switching updates the document language, persists the locale, refreshes the active button-based screen, and uses the backend catalog endpoint. The second guards the AWE file-ID route before reading the regex capture.
+
+### New lockfile reproducibility blocker
+
+The Security Audit workflow now runs tests even after an advisory failure, as intended. The completed run `49105751140` proves the test command executes, but it fails before compilation because `cargo test --locked --workspace` reports: `cannot update the lock file ... because --locked was passed`. The ordinary Workspace CI commands currently omit `--locked`, so they can resolve a newer lockfile in the runner and pass while the committed lockfile remains stale. Next: capture the lockfile diff produced by a normal workspace resolution as a CI artifact, inspect the exact dependency changes, commit the reviewed `Cargo.lock`, then make the main build/test checks use `--locked`.
 
