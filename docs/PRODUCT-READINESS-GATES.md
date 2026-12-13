@@ -63,7 +63,8 @@ Check an item only when code and repeatable evidence demonstrate it.
 
 ## Automated evidence
 - `cargo fmt --all -- --check` must pass in CI without a write-back formatter job.
-- `cargo check --workspace --all-targets`, `cargo test --workspace --all-targets`, and `cargo clippy --workspace --all-targets -- -D warnings` are required gates.
+- The committed `Cargo.lock` must be current: `cargo metadata --locked --format-version 1` must pass, and CI must not silently rewrite the lockfile.
+- `cargo check --locked --workspace --all-targets`, `cargo test --locked --workspace --all-targets`, and `cargo clippy --locked --workspace --all-targets -- -D warnings` are required gates.
 - The node product smoke test must start three independent node processes, verify HTTP health, authenticate peer connections, and prove remote-only storage recovery after source loss. The current `three_node_product_smoke` starts three processes, but its storage path downloads from node 1 before restarting node 1; it does not yet prove remote-only recovery.
 
 ## Status rule
