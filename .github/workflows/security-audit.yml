@@ -8,8 +8,22 @@ concurrency:
 on:
   push:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'core/**'
+      - 'apps/**'
+      - 'platforms/**'
+      - '.github/workflows/security-audit.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'core/**'
+      - 'apps/**'
+      - 'platforms/**'
+      - '.github/workflows/security-audit.yml'
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

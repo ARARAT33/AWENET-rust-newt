@@ -1,8 +1,8 @@
-// ONECOIN economy UI localization.
+// AWENET desktop localization.
 //
 // Loads the bilingual message catalog from the node backend
 // (GET /api/i18n/messages?locale=en|hy), caches it in localStorage and
-// exposes window.AWEI18N.t(key, args) for every economy screen. The catalog
+// exposes window.AWEI18N.t(key, args) for desktop screens. The catalog
 // itself lives in core/src/i18n.rs so node and desktop share one source.
 
 (function () {
@@ -124,7 +124,9 @@
   }
 
   function refreshActiveScreen() {
-    var active = document.querySelector('#nav a.active, nav a.active');
+    var active = document.querySelector(
+      '.sidebar .nav.active, #nav button.active, #nav a.active, nav button.active, nav a.active'
+    );
     if (active && typeof active.click === 'function') {
       active.click();
     }

@@ -147,3 +147,26 @@ jobs:
           test -f core/src/store.rs
           test -f core/src/messenger.rs
           test -f core/src/registry.rs
+
+
+  frontend:
+    name: Frontend syntax and UI contracts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Check desktop JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+          done < <(find apps/awe-desktop/ui -type f -name '*.js' -print0)
+      - name: Run UI contract tests
+        working-directory: apps/awe-app
+        run: npm run test:ui
+      - name: Validate Tauri configuration JSON
+        run: |
+          node -e 'const fs = require("node:fs"); for (const file of ["apps/awe-app/package.json", "apps/awe-app/src-tauri/tauri.conf.json", "apps/awe-app/src-tauri/tauri.android.conf.json"]) JSON.parse(fs.readFileSync(file, "utf8"));'
