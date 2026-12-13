@@ -1,5 +1,5 @@
 name: Rust Format Check
-# Workspace is kept rustfmt-clean by the main-branch formatter job.
+# Formatting is a required check; this workflow never writes back to main.
 
 
 concurrency:
@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   rustfmt:
@@ -33,22 +33,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Format Rust workspace
-        run: cargo fmt --all
-      - name: Commit formatting on main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: bash
-        run: |
-          if git diff --quiet; then
-            echo "Rust workspace already formatted."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- '*.rs' Cargo.toml Cargo.lock
-          git commit -m "style: format Rust workspace"
-          git fetch origin main
-          git rebase origin/main
-          git push
-      - name: Verify Rust workspace formatting
+      - name: Check Rust workspace formatting
         run: cargo fmt --all -- --check
