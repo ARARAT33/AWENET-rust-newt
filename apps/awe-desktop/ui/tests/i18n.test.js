@@ -52,3 +52,13 @@ test('switching locale re-renders the active button-based sidebar screen', async
   assert.equal(activeClickCount, 1);
   assert.equal(window.AWEI18N.t('home'), 'Գլխավոր');
 });
+
+test('AWE file URL handling is guarded before reading the regex capture', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const marker = 'const awe=input.match(/^awe:\\/\\/fid-([0-9a-f]{64})$/i);';
+  const start = app.indexOf(marker);
+  assert.notEqual(start, -1, 'AWE file URL matcher must exist');
+  const end = app.indexOf('if(input.startsWith("awe://"))', start);
+  assert.ok(end > start, 'AWE file URL branch must end before generic AWE URL handling');
+  assert.match(app.slice(start, end), /if\\s*\\(awe\\)\\s*\\{\\s*try\\s*\\{/);
+});

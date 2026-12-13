@@ -192,6 +192,7 @@ function bind(k){
       frame.src="http://"+id+".localhost:"+port+"/site/"+id+"/index.html";return;
     }
     const awe=input.match(/^awe:\/\/fid-([0-9a-f]{64})$/i);
+    if(awe){
       try{
         const r=await api("/api/storage/get?file_id="+encodeURIComponent(awe[1]));
         const raw=String(r.data_hex||"");
