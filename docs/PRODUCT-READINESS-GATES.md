@@ -12,6 +12,9 @@ Check an item only when code and repeatable evidence demonstrate it.
 ## Peer networking
 - [ ] Independent processes authenticate over real sockets.
 - [ ] Peer state is based on observed connections and validated identity.
+- [ ] Per-peer RTT/jitter/loss is derived only from locally observed authenticated round-trip ACKs and timeouts; peer-reported values are ignored.
+- [ ] API/UI distinguish discovered peers from active authenticated connections and label transport-ACK RTT separately from durable storage state.
+- [ ] A transport-level `DataAck` is never treated as application processing or durable storage.
 - [ ] Disconnects, timeouts, malformed frames, and reconnects are tested.
 - [ ] Discovery survives loss of one discovery source.
 - [ ] Multi-hop requests traverse connected peers with bounded hops, correlation, and replay protection.
@@ -21,6 +24,10 @@ Check an item only when code and repeatable evidence demonstrate it.
 - [ ] Private data is encrypted before leaving the owner device.
 - [ ] Upload sends actual shards to remote authenticated peers.
 - [ ] Shards are acknowledged only after integrity verification and durable write.
+- [ ] A `StorageShardAck` is accepted only from the expected authenticated peer and is bound to a random one-use request ID, file ID, shard index and content hash.
+- [ ] Missing, late or mismatched application ACKs remain pending/unknown; they never increase verified replica counts or produce a `stored` result.
+- [ ] Placement manifests are atomically persisted; manifest-write errors fail the upload and no unverified placement is committed.
+- [ ] A three-process acceptance test kills the source after upload and reconstructs the original bytes using only verified remote shards.
 - [ ] Download fetches remote shards and reconstructs the original bytes.
 - [ ] Interrupted transfers resume safely.
 - [ ] Replica loss is detected from fresh health evidence.
@@ -43,6 +50,10 @@ Check an item only when code and repeatable evidence demonstrate it.
 
 ## User experience and release
 - [ ] Desktop launches without a terminal; UI and CLI report consistent core state.
+- [ ] The Tauri sidecar process is retained, health-checked, and stopped/restarted with the desktop lifecycle; spawn failures are visible.
+- [ ] Android JNI start/stop/status methods are linked to the actual Rust node runtime and exercised on a packaged device build.
+- [ ] Windows/Linux service adapters implement real lifecycle control and local IPC; AWEOS binds actual OS providers and lifecycle.
+- [ ] Desktop JavaScript has syntax, API-contract and interaction tests for the user-facing routes.
 - [ ] Onboarding, accessibility, errors, and resource controls are usable.
 - [ ] Logs/diagnostics exclude secrets and private content.
 - [ ] Backup, identity recovery, upgrade, and rollback are tested.
@@ -53,7 +64,7 @@ Check an item only when code and repeatable evidence demonstrate it.
 ## Automated evidence
 - `cargo fmt --all -- --check` must pass in CI without a write-back formatter job.
 - `cargo check --workspace --all-targets`, `cargo test --workspace --all-targets`, and `cargo clippy --workspace --all-targets -- -D warnings` are required gates.
-- The node product smoke test starts three independent node processes, verifies their HTTP health APIs, authenticates peer connections, and exercises replicated storage through the real process boundary.
+- The node product smoke test must start three independent node processes, verify HTTP health, authenticate peer connections, and prove remote-only storage recovery after source loss. The current `three_node_product_smoke` starts three processes, but its storage path downloads from node 1 before restarting node 1; it does not yet prove remote-only recovery.
 
 ## Status rule
 A checked box requires a linked test, CI run, or reproducible operator procedure. A module existing or compiling is not enough. The current classification and work tracks are in [daily status](AWEP2P-DAILY-STATUS.md).
