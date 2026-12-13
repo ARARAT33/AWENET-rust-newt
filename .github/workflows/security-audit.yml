@@ -67,6 +67,28 @@ jobs:
           set -o pipefail
           cargo test --locked --workspace 2>&1 | tee tests.log
 
+      - name: Capture lockfile candidate after locked test failure
+        if: always() && steps.tests.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cp Cargo.lock Cargo.lock.before
+          cargo generate-lockfile 2>&1 | tee lockfile-generate.log
+          diff -u Cargo.lock.before Cargo.lock > Cargo.lock.diff || true
+
+      - name: Upload lockfile candidate
+        if: always() && steps.tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lockfile-candidate-${{ github.sha }}
+          path: |
+            Cargo.lock
+            Cargo.lock.before
+            Cargo.lock.diff
+            lockfile-generate.log
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Publish diagnostics to PR
         if: failure() && github.event_name == 'pull_request'
         shell: bash
