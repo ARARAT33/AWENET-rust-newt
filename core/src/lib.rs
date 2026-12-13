@@ -64,6 +64,7 @@ pub mod identity;
 pub mod insights;
 pub mod journal;
 pub mod keys;
+pub mod latency;
 pub mod lan_mesh;
 pub mod limits;
 pub mod marketplace_sync;
