@@ -32,6 +32,19 @@ The complete normative design, threat model, persistence/recovery requirements, 
 
 Applications -> application protocols -> resource/placement -> identity/access -> discovery/routing -> encrypted data plane -> transport/relay -> node resources.
 
+## Delivery evidence and peer telemetry
+
+Delivery states are not interchangeable:
+
+- A transport `Control::DataAck` confirms that the receiver accepted a frame into its bounded in-memory inbox. It does **not** prove that an application handler processed the payload, that an object was verified, or that data reached durable storage.
+- A storage replica is counted only after the receiving node verifies the shard's content hash and completes its atomic content-addressed write, then returns an application-level `StorageShardAck`.
+- The sender must bind that ACK to the authenticated peer that was selected for the placement, plus a random one-use request ID, file ID, shard index and expected object hash. A peer's self-asserted sender field is not sufficient; the transport-authenticated inbox sender is authoritative.
+- A missing, late, replayed or mismatched ACK means the replica is **unknown/pending**, not stored. A transport write or queue acceptance must never increment durable replica counts.
+- Placement manifests are committed atomically and contain only confirmed distinct peers. Manifest persistence failure is a failed/partial operation, not a successful upload.
+- Peer RTT/jitter/loss is derived locally from authenticated round-trip ACK samples and locally observed timeouts. Unconfirmed one-way sends and peer-reported metrics do not contribute.
+
+Product APIs and the UI must preserve the lifecycle distinction: `queued`, `sent`, `received`, `verified`, `durable`, and `replicated`. User-visible labels must not collapse these into a single `delivered` or `stored` state.
+
 ## Freedom
 
 AWEp2P is a reference implementation, not a lock-in requirement. A compatible implementation can replace its UI, storage engine, scheduler or internal services while remaining an AWENET node. The compatibility boundary is the versioned protocol plus signed identity/resource rules.
