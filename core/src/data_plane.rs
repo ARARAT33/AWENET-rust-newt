@@ -247,6 +247,44 @@ impl StorageShardAck {
     }
 }
 
+/// A decoded frame received on the shared stream 200.
+///
+/// Stream 200 is historically shared by `STORAGE_STREAM` (this module) and
+/// `ONECOIN_CONSENSUS_STREAM`. Receivers must demultiplex by payload, not by
+/// stream number alone: a frame is consensus only when it actually decodes as
+/// a consensus message; everything else is offered to the storage decoders.
+/// The wire stream ID stays unchanged for backward compatibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stream200Frame {
+    Consensus(crate::onecoin_consensus_runtime::OnecoinConsensusMessage),
+    StorageAck(StorageShardAck),
+    StorageRequest(StorageShardRequest),
+    StorageTransfer(StorageShardTransfer),
+}
+
+/// Payload-aware demultiplexer for the shared stream 200.
+///
+/// Consensus decoding is attempted first so an actual consensus envelope is
+/// never consumed by the storage handler; a storage frame can never decode as
+/// a consensus message because consensus messages are externally tagged
+/// (`Proposal`/`Vote`/`Certificate`) while storage frames are versioned
+/// structs. Unrecognized payloads return `None`.
+pub fn demux_stream_200(bytes: &[u8]) -> Option<Stream200Frame> {
+    if let Ok(message) = crate::onecoin_consensus_runtime::OnecoinConsensusMessage::decode(bytes) {
+        return Some(Stream200Frame::Consensus(message));
+    }
+    if let Ok(ack) = serde_json::from_slice::<StorageShardAck>(bytes) {
+        return Some(Stream200Frame::StorageAck(ack));
+    }
+    if let Ok(request) = serde_json::from_slice::<StorageShardRequest>(bytes) {
+        return Some(Stream200Frame::StorageRequest(request));
+    }
+    if let Ok(transfer) = serde_json::from_slice::<StorageShardTransfer>(bytes) {
+        return Some(Stream200Frame::StorageTransfer(transfer));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +362,68 @@ mod tests {
             b"shard-payload".to_vec(),
         );
         assert!(out_of_range.verify().is_err());
+    }
+
+    #[test]
+    fn stream_200_demux_routes_storage_frames() {
+        let ack = StorageShardAck::new([1; 16], [2; 32], 3, [4; 32]);
+        let ack_bytes = serde_json::to_vec(&ack).unwrap();
+        match demux_stream_200(&ack_bytes) {
+            Some(Stream200Frame::StorageAck(decoded)) => assert_eq!(decoded, ack),
+            other => panic!("ack misrouted: {other:?}"),
+        }
+
+        let request = StorageShardRequest::new([5; 16], [6; 32], [7; 32], 0, 12, [8; 32], 64, 4096);
+        let request_bytes = serde_json::to_vec(&request).unwrap();
+        match demux_stream_200(&request_bytes) {
+            Some(Stream200Frame::StorageRequest(decoded)) => assert_eq!(decoded, request),
+            other => panic!("request misrouted: {other:?}"),
+        }
+
+        let transfer = StorageShardTransfer::new(
+            [9; 16],
+            [1; 32],
+            [2; 32],
+            1,
+            12,
+            1024,
+            b"shard-payload".to_vec(),
+        );
+        let transfer_bytes = serde_json::to_vec(&transfer).unwrap();
+        match demux_stream_200(&transfer_bytes) {
+            Some(Stream200Frame::StorageTransfer(decoded)) => assert_eq!(decoded, transfer),
+            other => panic!("transfer misrouted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_200_demux_routes_consensus_and_rejects_unknown() {
+        // A signed vote is structurally constructible without an identity, so
+        // this test exercises the tagged consensus encoding directly.
+        let vote = crate::onecoin_consensus::SignedBlockVote {
+            block_hash: [9; 32],
+            height: 3,
+            voter: crate::identity::AweId::from_public_key(&[7; 32]),
+            approve: true,
+            signature: [1; 64],
+        };
+        let bytes = crate::onecoin_consensus_runtime::OnecoinConsensusMessage::Vote(vote)
+            .encode()
+            .unwrap();
+        match demux_stream_200(&bytes) {
+            Some(Stream200Frame::Consensus(_)) => {}
+            other => panic!("consensus message misrouted: {other:?}"),
+        }
+
+        // The consensus message must never be consumed as a storage frame.
+        assert!(!matches!(
+            demux_stream_200(&bytes),
+            Some(Stream200Frame::StorageAck(_))
+                | Some(Stream200Frame::StorageRequest(_))
+                | Some(Stream200Frame::StorageTransfer(_))
+        ));
+
+        assert_eq!(demux_stream_200(b"not a frame"), None);
+        assert_eq!(demux_stream_200(b""), None);
     }
 }

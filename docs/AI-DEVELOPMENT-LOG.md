@@ -209,3 +209,13 @@ The same main-only audit also checked the remaining user-facing verticals rather
 - `platforms/windows/service.rs` generates an `sc create` command; `platforms/linux/daemon.rs` generates a systemd unit. Neither file implements service installation, process supervision or local IPC. `platforms/aweos/integration.rs` currently constructs a `Node` wrapper but does not bind actual OS lifecycle/providers.
 
 The readiness gate and roadmap now state these gaps explicitly. These layers were not changed in source because this container has no Rust toolchain; no native-device or call readiness is claimed.
+
+### 2026-12-14 run: stream-200 dispatch collision repaired on main
+
+Scope of this run: the release-blocking data-plane defect recorded in the previous follow-up, the shared stream 200 between `core/src/data_plane.rs` (`STORAGE_STREAM = 200`) and `core/src/onecoin_consensus_runtime.rs` (`ONECOIN_CONSENSUS_STREAM = 200`).
+
+- `core/src/data_plane.rs` now declares `Stream200Frame` (Consensus/StorageAck/StorageRequest/StorageTransfer) and `demux_stream_200(&[u8]) -> Option<Stream200Frame>`: consensus decoding is attempted first (consensus messages are externally tagged, storage frames are versioned structs, so a storage frame cannot decode as consensus), then the three storage decoders; unknown payloads return `None`. The wire stream ID is unchanged for backward compatibility.
+- `apps/awe-node/src/main.rs` stream-200 dispatcher branch now uses `demux_stream_200` and consumes a frame as consensus only when the payload actually decodes as a consensus message AND the consensus runtime is present; otherwise the frame falls through to the storage handler, whose ACK/request/transfer decoders run. Previously the consensus branch unconditionally executed `continue`, so `StorageShardAck`, `StorageShardRequest` and `StorageShardTransfer` frames never reached storage and the remote upload/retrieval/repair paths on stream 200 were dead.
+- `OnecoinConsensusMessage` was removed from the main.rs import list (now referenced only via the demux helper) to keep clippy clean.
+- Tests added in `core/src/data_plane.rs`: storage ack/request/transfer demux routing, consensus vote routing (structurally constructed `SignedBlockVote`), consensus-never-consumed-as-storage, and unknown/empty payload rejection.
+- Honest limits: this run's container has no `cargo`/`rustc`, so no local Rust build or test was executed; the change is pushed directly to `main` with CI pending, and no CI pass is claimed. This fix repairs dispatch only; the previously recorded ACK-trust gaps (deterministic request IDs, no expected-peer binding, one-use consumption, atomic placement-manifest persistence) and the Messenger E2E/native-platform gaps remain open.

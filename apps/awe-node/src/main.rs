@@ -25,7 +25,7 @@ use awep2p_core::network_control_sync::{
 use awep2p_core::onebank::{classify_tier, ResourceContribution};
 use awep2p_core::onecoin::{OnecoinLedger, OnecoinTransaction, ATOMS_PER_COIN};
 use awep2p_core::onecoin_consensus_runtime::{
-    OnecoinConsensusMessage, OnecoinConsensusRuntime, ONECOIN_CONSENSUS_STREAM,
+    OnecoinConsensusRuntime, ONECOIN_CONSENSUS_STREAM,
 };
 use awep2p_core::passkey_store;
 use awep2p_core::policy::{self, NetworkPolicy};
@@ -1483,7 +1483,8 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Result<String>
     let header_end;
     loop {
         let mut chunk = [0u8; 4096];
-        let n = stream.read(&mut chunk).await?;
+        let nAWE_HEREDOC_EOF_9f31c
+ = stream.read(&mut chunk).await?;
         if n == 0 {
             anyhow::bail!("client closed connection before HTTP headers");
         }
@@ -2874,7 +2875,8 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let challenge_id = match parse_hex_array::<32>(
-                parsed.get("challenge_id").and_then(|value| value.as_str()).unwrap_or(""),
+                parsed.get("challenge_id").and_then(|value|AWE_HEREDOC_EOF_9f31c
+ value.as_str()).unwrap_or(""),
                 "challenge_id",
             ) {
                 Ok(value) => value,
@@ -3808,7 +3810,8 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                     if let Ok(mut st)=community.lock(){if let Some(ch)=st.get_mut("channels").and_then(|v|v.as_array_mut()).and_then(|a|a.iter_mut().find(|c|c.get("id").and_then(|v|v.as_str())==Some(cid))){if let Some(a)=ch.get_mut("messages").and_then(|v|v.as_array_mut()){a.push(message.clone());}}}
                     let env=serde_json::json!({"kind":"awe.channel.v1","event":"message","channel_id":cid,"message":message,"sender":local}); let mut delivered=0usize;
                     let active=node.active_peers().await;
-                    for peer_id in active{let pid=format_uid(&peer_id);if pid!=local{let send_node=node.clone();let bytes=serde_json::to_vec(&env).unwrap_or_default();let fallback=serde_json::json!({"kind":"awe.messenger.v1","id":message.get("id").cloned().unwrap_or_else(||serde_json::json!("")),"sender":local,"recipient":pid,"text":text,"timestamp":message.get("timestamp").cloned().unwrap_or_else(||serde_json::json!(now_unix())),"channel_id":cid,"channel_message":message.clone(),"silent":true});let fallback_bytes=serde_json::to_vec(&fallback).unwrap_or_default();tokio::spawn(async move{if send_node.send_to_peer(&peer_id,100,bytes).await.is_err(){let _=send_node.send_to_peer_confirmed(&peer_id,100,fallback_bytes.clone()).await;}else{let _=send_node.send_to_peer(&peer_id,100,fallback_bytes).await;}});delivered+=1;}}
+                    for peer_id in active{let pid=format_uid(&peer_id);if pid!=local{let send_node=node.clone();let bytes=serde_json::to_vec(&env).unwrap_or_default();let fallback=serde_json::json!({"kind":"awe.messenger.v1","id":message.get("id").cloned().unwrap_or_else(||serde_json::json!("")),"AWE_HEREDOC_EOF_9f31c
+sender":local,"recipient":pid,"text":text,"timestamp":message.get("timestamp").cloned().unwrap_or_else(||serde_json::json!(now_unix())),"channel_id":cid,"channel_message":message.clone(),"silent":true});let fallback_bytes=serde_json::to_vec(&fallback).unwrap_or_default();tokio::spawn(async move{if send_node.send_to_peer(&peer_id,100,bytes).await.is_err(){let _=send_node.send_to_peer_confirmed(&peer_id,100,fallback_bytes.clone()).await;}else{let _=send_node.send_to_peer(&peer_id,100,fallback_bytes).await;}});delivered+=1;}}
                     ("200 OK","application/json; charset=utf-8",serde_json::json!({"status":"published","message":message,"delivered_subscribers":delivered}).to_string())
                 }
             }
@@ -4879,7 +4882,8 @@ async fn autonomous_repair_cycle(
 
                 let Some(data) = source_data else {
                     continue;
-                };
+              AWE_HEREDOC_EOF_9f31c
+  };
                 if !policy.allows_shard(data.len())
                     || *blake3::hash(&data).as_bytes() != expected_hash
                 {
@@ -5859,28 +5863,37 @@ async fn run_product() -> Result<()> {
                     continue;
                 }
                 if stream == ONECOIN_CONSENSUS_STREAM {
-                    let result = {
-                        let mut guard = dispatcher_consensus.lock().ok();
-                        match guard.as_mut().and_then(|g| g.as_mut()) {
-                            Some(runtime) => match OnecoinConsensusMessage::decode(&payload) {
-                                Ok(message) => {
+                    // Stream 200 is shared with STORAGE_STREAM. A frame is
+                    // consumed as consensus only when its payload actually
+                    // decodes as a consensus message; otherwise the storage
+                    // handler below demultiplexes it. The wire stream ID is
+                    // unchanged for backward compatibility.
+                    if let Some(awep2p_core::data_plane::Stream200Frame::Consensus(message)) =
+                        awep2p_core::data_plane::demux_stream_200(&payload)
+                    {
+                        let mut consensus_handled = false;
+                        let mut outbound = Vec::new();
+                        if let Ok(mut guard) = dispatcher_consensus.lock() {
+                            if let Some(runtime) = guard.as_mut().and_then(|g| g.as_mut()) {
+                                consensus_handled = true;
+                                if let Ok(out) =
                                     runtime.handle(sender, &dispatcher_node.identity, message)
+                                {
+                                    outbound = out;
                                 }
-                                Err(error) => Err(error),
-                            },
-                            None => Ok(Vec::new()),
-                        }
-                    };
-                    if let Ok(outbound) = result {
-                        for (peer, message) in outbound {
-                            if let Ok(bytes) = message.encode() {
-                                let _ = dispatcher_node
-                                    .send_to_peer(&peer, ONECOIN_CONSENSUS_STREAM, bytes)
-                                    .await;
                             }
                         }
+                        if consensus_handled {
+                            for (peer, message) in outbound {
+                                if let Ok(bytes) = message.encode() {
+                                    let _ = dispatcher_node
+                                        .send_to_peer(&peer, ONECOIN_CONSENSUS_STREAM, bytes)
+                                        .await;
+                                }
+                            }
+                            continue;
+                        }
                     }
-                    continue;
                 }
                 if stream == policy::ONECOIN_TRANSFER_STREAM {
                     if let Ok(tx) = serde_json::from_slice::<OnecoinTransaction>(&payload) {
@@ -6052,7 +6065,8 @@ async fn run_product() -> Result<()> {
                                 } else if event == "subscribe" {
                                     let cid = message
                                         .get("channel_id")
-                                        .and_then(|v| v.as_str())
+                                     AWE_HEREDOC_EOF_9f31c
+   .and_then(|v| v.as_str())
                                         .unwrap_or("");
                                     // The authenticated transport identity is authoritative; never trust a
                                     // payload-supplied subscriber ID for channel membership.
