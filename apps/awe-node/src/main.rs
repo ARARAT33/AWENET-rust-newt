@@ -24,9 +24,7 @@ use awep2p_core::network_control_sync::{
 };
 use awep2p_core::onebank::{classify_tier, ResourceContribution};
 use awep2p_core::onecoin::{OnecoinLedger, OnecoinTransaction, ATOMS_PER_COIN};
-use awep2p_core::onecoin_consensus_runtime::{
-    OnecoinConsensusRuntime, ONECOIN_CONSENSUS_STREAM,
-};
+use awep2p_core::onecoin_consensus_runtime::{OnecoinConsensusRuntime, ONECOIN_CONSENSUS_STREAM};
 use awep2p_core::passkey_store;
 use awep2p_core::policy::{self, NetworkPolicy};
 use awep2p_core::reputation::NodeReputation;
@@ -4879,7 +4877,7 @@ async fn autonomous_repair_cycle(
 
                 let Some(data) = source_data else {
                     continue;
-                              };
+                };
                 if !policy.allows_shard(data.len())
                     || *blake3::hash(&data).as_bytes() != expected_hash
                 {
@@ -6061,7 +6059,7 @@ async fn run_product() -> Result<()> {
                                 } else if event == "subscribe" {
                                     let cid = message
                                         .get("channel_id")
-                                     .and_then(|v| v.as_str())
+                                        .and_then(|v| v.as_str())
                                         .unwrap_or("");
                                     // The authenticated transport identity is authoritative; never trust a
                                     // payload-supplied subscriber ID for channel membership.
