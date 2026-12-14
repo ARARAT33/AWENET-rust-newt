@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   desktop:
@@ -119,12 +119,50 @@ jobs:
       - name: Initialize Android project
         working-directory: apps/awe-app
         run: npx tauri android init --ci
-      - name: Build Android APK
+      - name: Build Android APK and AAB (retry transient Maven 429)
         working-directory: apps/awe-app
-        run: npx tauri android build --ci --apk
-      - name: Build Android AAB
-        working-directory: apps/awe-app
-        run: npx tauri android build --ci --aab
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          build_with_maven_retry() {
+            local label="$1"
+            shift
+            local attempt log status delay
+
+            for attempt in 1 2 3; do
+              log="$(mktemp)"
+              set +e
+              "$@" 2>&1 | tee "$log"
+              status=${PIPESTATUS[0]}
+              set -e
+
+              if [ "$status" -eq 0 ]; then
+                rm -f "$log"
+                return 0
+              fi
+
+              if ! grep -Eqi 'Received status code 429|HTTP[[:space:]]+429|Too Many Requests' "$log"; then
+                echo "::error::$label failed for a non-rate-limit reason; not retrying."
+                rm -f "$log"
+                return "$status"
+              fi
+
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::$label still failed with HTTP 429 after three attempts."
+                rm -f "$log"
+                return "$status"
+              fi
+
+              delay=$((attempt * 20))
+              echo "::warning::$label hit a Maven HTTP 429 response; retrying in ${delay}s (attempt $((attempt + 1))/3)."
+              rm -f "$log"
+              sleep "$delay"
+            done
+          }
+
+          build_with_maven_retry "Android APK" npx tauri android build --ci --apk
+          build_with_maven_retry "Android AAB" npx tauri android build --ci --aab
       - name: Upload Android packages
         uses: actions/upload-artifact@v4
         with:
