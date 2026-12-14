@@ -25,7 +25,9 @@ Check an item only when code and repeatable evidence demonstrate it.
 - [ ] Upload sends actual shards to remote authenticated peers.
 - [ ] Shards are acknowledged only after integrity verification and durable write.
 - [ ] A `StorageShardAck` is accepted only from the expected authenticated peer and is bound to a random one-use request ID, file ID, shard index and content hash.
-- [ ] Stream 200 payloads are explicitly demultiplexed: valid consensus envelopes are handled as consensus, while storage ACK/request/transfer frames reach the storage handler; no earlier branch unconditionally consumes shared-stream frames.
+- [x] Core stream-200 payload demultiplexer routes storage ACK/request/transfer frames separately from consensus; unit tests cover all three storage frame types, a consensus vote, and unknown/empty payloads. Verified by Linux and Windows Workspace CI on 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e.
+- [ ] Runtime dispatcher integration test proves those frames reach the correct handler with the consensus runtime both enabled and disabled; the helper unit tests alone do not prove the complete receive-loop behavior.
+- [ ] A remote StorageShardTransfer response matching a pending download/repair request is routed into a one-use response tracker bound to the authenticated sender, request ID, file ID, shard index and expected hash; unsolicited uploads remain a separate path.
 - [ ] Desktop upload results do not treat `sent_remote`, transport receipt, or unbound application ACK responses as verified replicas; they report these as unverified until the ACK is matched to the expected authenticated peer and durable object hash.
 - [ ] Missing, late or mismatched application ACKs remain pending/unknown; they never increase verified replica counts or produce a `stored` result.
 - [ ] Placement manifests are atomically persisted; manifest-write errors fail the upload and no unverified placement is committed.
@@ -73,3 +75,10 @@ Check an item only when code and repeatable evidence demonstrate it.
 
 ## Status rule
 A checked box requires a linked test, CI run, or reproducible operator procedure. A module existing or compiling is not enough. The current classification and work tracks are in [daily status](AWEP2P-DAILY-STATUS.md).
+
+## Latest CI evidence — 2026-12-14
+
+- Workspace CI #49282357873 (https://github.com/ARARAT33/AWENET/actions/runs/49282357873), Rust source head 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e: Ubuntu passed formatting, workspace build, 663 core tests, 20 Node tests, 4 product smoke tests, the separate 4-test product-smoke command, Clippy and architecture checks. Windows passed the same gates with 659 core tests, 20 Node tests and 4 product smoke tests. The frontend job passed JavaScript syntax and all 7 UI contract tests.
+- Cross-Platform Product #49286594896 (https://github.com/ARARAT33/AWENET/actions/runs/49286594896), current main head 38fd3ae20ec228d76dfb317d7836a239fb77383e: Linux x64/arm64, Windows x64, macOS Intel/Apple Silicon, and Android APK/AAB build-and-artifact jobs passed. These are package builds, not installation or independent-device acceptance.
+- Security Audit #49282357764 (https://github.com/ARARAT33/AWENET/actions/runs/49282357764) failed: curve25519-dalek 4.1.3 is reported under RUSTSEC-2026-0620; cargo test --locked --workspace also fails because the committed lockfile needs an update. The generated candidate is artifact 16748009770; it was not committed or treated as a verified dependency fix.
+- The three-process three_node_product_smoke passed, but its storage upload/download happens on node 1 before node 1 is stopped and restarted. It does not prove remote-only recovery after source loss.

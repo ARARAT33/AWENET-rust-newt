@@ -219,3 +219,49 @@ Scope of this run: the release-blocking data-plane defect recorded in the previo
 - `OnecoinConsensusMessage` was removed from the main.rs import list (now referenced only via the demux helper) to keep clippy clean.
 - Tests added in `core/src/data_plane.rs`: storage ack/request/transfer demux routing, consensus vote routing (structurally constructed `SignedBlockVote`), consensus-never-consumed-as-storage, and unknown/empty payload rejection.
 - Honest limits: this run's container has no `cargo`/`rustc`, so no local Rust build or test was executed; the change is pushed directly to `main` with CI pending, and no CI pass is claimed. This fix repairs dispatch only; the previously recorded ACK-trust gaps (deterministic request IDs, no expected-peer binding, one-use consumption, atomic placement-manifest persistence) and the Messenger E2E/native-platform gaps remain open.
+
+
+### 2026-12-14 follow-up: stream-200 dispatch validated; storage correlation gaps remain
+
+This audit began from remote main at 38fd3ae20ec228d76dfb317d7836a239fb77383e. The default branch is still main. All 152 branch refs were enumerated read-only; no non-main branch was checked out, changed, or pushed. There are 18 open pull requests and no open issues; PR #164 remains a draft and was not used. No branch or PR was created. The branch-protection read endpoint returned HTTP 403 (“Resource not accessible by integration”), so protection state could not be verified in this run and was not changed.
+
+The execution container has Node 22 and Git, but no cargo or rustc; DNS access to raw GitHub was unavailable. No local Rust build or test is claimed. Rust evidence below comes from the exact GitHub Actions runs.
+
+#### Main commits now present
+
+- 91ec2f0 (https://github.com/ARARAT33/AWENET/commit/91ec2f096d2834a02ed01d8f29a8991157db1b6e): added Stream200Frame and demux_stream_200 in core/src/data_plane.rs, and changed the Node receive loop to dispatch shared stream 200 by payload rather than stream number alone.
+- d5c78ad (https://github.com/ARARAT33/AWENET/commit/d5c78ade3d358a50871d7c7942ae5c2810aaa27c): removed malformed source fragments introduced during the first dispatch edit after CI exposed them.
+- fdf3384 (https://github.com/ARARAT33/AWENET/commit/fdf3384536ca90f657c1572eb37ff5820290c362): applied rustfmt to the corrected dispatcher source.
+- 706ff9d (https://github.com/ARARAT33/AWENET/commit/706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e): corrected the optional consensus-runtime borrow after the next compile failure.
+- 38fd3ae (https://github.com/ARARAT33/AWENET/commit/38fd3ae20ec228d76dfb317d7836a239fb77383e): changed cross-platform workflow permissions from contents: write to contents: read for build jobs and added bounded retries only for Maven HTTP 429 responses. Release publication retains its separate write permission.
+
+The wire stream ID remains 200 for compatibility. The demultiplexer routes StorageShardAck, StorageShardRequest, and StorageShardTransfer separately from externally tagged consensus messages. Tests cover each storage message, a consensus vote, and unknown/empty payloads.
+
+#### Validation evidence
+
+- Workspace CI #49282357873 (https://github.com/ARARAT33/AWENET/actions/runs/49282357873), Rust source head 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e, completed successfully on Ubuntu 24.04 and Windows. Ubuntu: 663 core tests, 20 Node tests, 4 product-smoke tests; Windows: 659 core tests, 20 Node tests, 4 product-smoke tests. Both passed cargo fmt --all -- --check, cargo check --workspace --all-targets, cargo test --workspace --all-targets, cargo test -p awe-node --test product_smoke -- --nocapture, and cargo clippy --workspace --all-targets -- -D warnings. Architecture checks passed. Frontend syntax checks passed and all 7 UI contract tests passed.
+- Cross-Platform Product #49286594896 (https://github.com/ARARAT33/AWENET/actions/runs/49286594896), current main head 38fd3ae20ec228d76dfb317d7836a239fb77383e, completed successfully: Linux x64, Linux arm64, Windows x64, macOS Intel, macOS Apple Silicon, and Android APK/AAB build-and-artifact jobs all passed. This proves package builds and artifact uploads, not installation, node startup, or independent-device operation.
+- Security Audit #49282357764 (https://github.com/ARARAT33/AWENET/actions/runs/49282357764) failed. cargo audit reports curve25519-dalek 4.1.3 under RUSTSEC-2026-0620. The subsequent cargo test --locked --workspace also failed because the committed Cargo.lock needs updating. CI uploaded candidate artifact 16748009770; it was not committed because it still requires dependency review and a reproducible locked validation. The audit also warns about yanked locked versions including pin-project-lite, serde_core, serde_derive, and serde.
+- The three-process three_node_product_smoke passed on both operating systems. Source inspection confirms its storage upload and download are both performed through node 1 before node 1 is stopped and restarted; it does not demonstrate remote-only reconstruction after source loss.
+
+#### New storage audit findings — current source, not assumptions
+
+1. Remote download responses are not delivered to the pending-shard map. PendingShards is declared and the /api/storage/get and repair code wait on it, but the receive dispatcher has no dispatcher_pending_shards capture and no pending_shards.insert call. Incoming StorageShardTransfer frames are always handled as new inbound uploads: the receiver writes the object and sends an ACK, but does not satisfy the outstanding download/repair request. This leaves the remote retrieval response path incomplete even after the stream-200 dispatch fix.
+2. ACK sender identity is discarded. PendingAcks is only BTreeMap<[u8; 16], StorageShardAck>. The dispatcher has the authenticated sender but inserts only ack.request_id -> ack. Upload/repair consumers match request ID, file ID, shard index and object hash, but do not verify that the ACK came from the selected placement peer.
+3. Request IDs are predictable and second-resolution. Upload, download and repair derive 128-bit IDs from a BLAKE3 hash of operation/file/shard/target plus now_unix(). This is not a CSPRNG-generated one-use nonce and concurrent retries in the same second can collide. The unwrap_or([0; 16]) fallback should not be used as a request-ID strategy.
+4. Upload placement is not durable evidence. A successful send_to_peer increments sent_remote even when the application ACK times out. The manifest stores plan.placements (planned peers), not a set of distinct peers whose ACKs were authenticated and verified. ACK timeouts are warnings, and the API status calculation ignores warnings when deciding whether to return stored.
+5. Placement-manifest persistence is not fail-closed. The upload path ignores create_dir_all and fs::write errors and serializes with unwrap_or_default(); repair also writes manifests with fs::write and ignores failure. The content-addressed object store uses its own atomic write helper, but that does not make placement metadata atomic or durable.
+
+The desktop helper from commit 7cd0711c correctly labels ACK responses as “not peer-bound” and says verified remote replicas are not established. Its 7 UI tests pass. The backend response contract still needs correction; UI wording is not a substitute for authenticated durable acknowledgements.
+
+#### Whole-product regression check
+
+The large runtime remains concentrated in apps/awe-node/src/main.rs (352,858 bytes); apps/awe-node/tests/product_smoke.rs is 156,316 bytes; core/src/network_control.rs is 136,107 bytes; and apps/awe-node/src/economy_api.rs is 121,349 bytes. The runtime modularization work remains open.
+
+The current Messenger route still sends a plaintext text field inside node-to-node transport encryption; the core MessageEnvelope primitive is not wired into that API/dispatcher path and recipient durable ACK is absent. Tauri still discards the spawned sidecar handle and ignores spawn failure. Android declares JNI start/stop/status methods but the repository has no matching Rust JNI exports. Windows/Linux service files still generate service templates rather than managing a supervised process lifecycle; AWEOS remains a Node wrapper.
+
+#### Next implementation slice
+
+The next Rust change should introduce a bounded pending-storage request tracker shared by upload/download/repair. Each entry must hold a CSPRNG request ID, expected authenticated peer, operation, file ID, shard index, expected hash, deadline, and one-use state. The dispatcher must route a matching remote transfer response into that tracker before treating an unmatched transfer as an inbound upload. ACK handling must retain the transport-authenticated sender and reject wrong-peer, duplicate, late, replayed, and mismatched ACKs. Placement metadata must contain only distinct verified durable peers and be atomically committed; any persistence error must fail/mark the operation partial. Add wrong-peer/replay/duplicate/lost-ACK tests and a three-process test that stops the source before reconstructing solely from remote shards.
+
+No Rust source was changed in this documentation follow-up because this container still has no Rust toolchain. The existing stream-dispatch source fix is validated by CI; the storage ACK, pending-response, manifest-durability, Messenger E2E and native lifecycle gaps remain open.

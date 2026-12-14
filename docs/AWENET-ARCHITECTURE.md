@@ -46,6 +46,13 @@ Delivery states are not interchangeable:
 
 Product APIs and the UI must preserve the lifecycle distinction: `queued`, `sent`, `received`, `verified`, `durable`, and `replicated`. User-visible labels must not collapse these into a single `delivered` or `stored` state.
 
+
+### Current data-plane implementation status — 2026-12-14
+
+The historical shared stream ID remains 200 for both storage and ONECOIN consensus. Main now has a payload-aware demux_stream_200 helper in core/src/data_plane.rs: it distinguishes consensus envelopes from StorageShardAck, StorageShardRequest, and StorageShardTransfer payloads without changing the wire stream ID. Unit tests cover all three storage variants, a consensus vote, and unknown/empty payloads. The Node receive loop now consumes a frame as consensus only when it decodes as consensus and the consensus runtime is available; otherwise it falls through to storage handling. The exact source was validated by Linux and Windows Workspace CI on commit 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e (run https://github.com/ARARAT33/AWENET/actions/runs/49282357873).
+
+This repairs protocol dispatch only. Remote storage is not yet an end-to-end capability. The current Node runtime still derives upload/download/repair request IDs deterministically from operation data and the Unix-second timestamp; its pending ACK map stores no authenticated sender identity; the pending shard-response map is never populated by the receive dispatcher; upload placement metadata is copied from the planned placement rather than confirmed distinct peers; and the upload/repair manifest writes ignore filesystem errors and are not atomic. These are implementation gaps against the invariants above, not exceptions to them. The current readiness gates remain authoritative.
+
 ## Messenger and calls
 
 - Node-to-node transport encryption is not end-to-end user-message encryption. User payloads must use the shared `MessageEnvelope` encryption state machine with recipient-bound keys so relay nodes cannot read message content.
