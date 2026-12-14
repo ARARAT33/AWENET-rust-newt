@@ -1483,8 +1483,7 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Result<String>
     let header_end;
     loop {
         let mut chunk = [0u8; 4096];
-        let nAWE_HEREDOC_EOF_9f31c
- = stream.read(&mut chunk).await?;
+        let n = stream.read(&mut chunk).await?;
         if n == 0 {
             anyhow::bail!("client closed connection before HTTP headers");
         }
@@ -2875,8 +2874,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let challenge_id = match parse_hex_array::<32>(
-                parsed.get("challenge_id").and_then(|value|AWE_HEREDOC_EOF_9f31c
- value.as_str()).unwrap_or(""),
+                parsed.get("challenge_id").and_then(|value| value.as_str()).unwrap_or(""),
                 "challenge_id",
             ) {
                 Ok(value) => value,
@@ -3810,8 +3808,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                     if let Ok(mut st)=community.lock(){if let Some(ch)=st.get_mut("channels").and_then(|v|v.as_array_mut()).and_then(|a|a.iter_mut().find(|c|c.get("id").and_then(|v|v.as_str())==Some(cid))){if let Some(a)=ch.get_mut("messages").and_then(|v|v.as_array_mut()){a.push(message.clone());}}}
                     let env=serde_json::json!({"kind":"awe.channel.v1","event":"message","channel_id":cid,"message":message,"sender":local}); let mut delivered=0usize;
                     let active=node.active_peers().await;
-                    for peer_id in active{let pid=format_uid(&peer_id);if pid!=local{let send_node=node.clone();let bytes=serde_json::to_vec(&env).unwrap_or_default();let fallback=serde_json::json!({"kind":"awe.messenger.v1","id":message.get("id").cloned().unwrap_or_else(||serde_json::json!("")),"AWE_HEREDOC_EOF_9f31c
-sender":local,"recipient":pid,"text":text,"timestamp":message.get("timestamp").cloned().unwrap_or_else(||serde_json::json!(now_unix())),"channel_id":cid,"channel_message":message.clone(),"silent":true});let fallback_bytes=serde_json::to_vec(&fallback).unwrap_or_default();tokio::spawn(async move{if send_node.send_to_peer(&peer_id,100,bytes).await.is_err(){let _=send_node.send_to_peer_confirmed(&peer_id,100,fallback_bytes.clone()).await;}else{let _=send_node.send_to_peer(&peer_id,100,fallback_bytes).await;}});delivered+=1;}}
+                    for peer_id in active{let pid=format_uid(&peer_id);if pid!=local{let send_node=node.clone();let bytes=serde_json::to_vec(&env).unwrap_or_default();let fallback=serde_json::json!({"kind":"awe.messenger.v1","id":message.get("id").cloned().unwrap_or_else(||serde_json::json!("")),"sender":local,"recipient":pid,"text":text,"timestamp":message.get("timestamp").cloned().unwrap_or_else(||serde_json::json!(now_unix())),"channel_id":cid,"channel_message":message.clone(),"silent":true});let fallback_bytes=serde_json::to_vec(&fallback).unwrap_or_default();tokio::spawn(async move{if send_node.send_to_peer(&peer_id,100,bytes).await.is_err(){let _=send_node.send_to_peer_confirmed(&peer_id,100,fallback_bytes.clone()).await;}else{let _=send_node.send_to_peer(&peer_id,100,fallback_bytes).await;}});delivered+=1;}}
                     ("200 OK","application/json; charset=utf-8",serde_json::json!({"status":"published","message":message,"delivered_subscribers":delivered}).to_string())
                 }
             }
@@ -4882,8 +4879,7 @@ async fn autonomous_repair_cycle(
 
                 let Some(data) = source_data else {
                     continue;
-              AWE_HEREDOC_EOF_9f31c
-  };
+                              };
                 if !policy.allows_shard(data.len())
                     || *blake3::hash(&data).as_bytes() != expected_hash
                 {
@@ -6065,8 +6061,7 @@ async fn run_product() -> Result<()> {
                                 } else if event == "subscribe" {
                                     let cid = message
                                         .get("channel_id")
-                                     AWE_HEREDOC_EOF_9f31c
-   .and_then(|v| v.as_str())
+                                     .and_then(|v| v.as_str())
                                         .unwrap_or("");
                                     // The authenticated transport identity is authoritative; never trust a
                                     // payload-supplied subscriber ID for channel membership.
