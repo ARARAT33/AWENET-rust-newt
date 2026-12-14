@@ -5868,7 +5868,7 @@ async fn run_product() -> Result<()> {
                         let mut consensus_handled = false;
                         let mut outbound = Vec::new();
                         if let Ok(mut guard) = dispatcher_consensus.lock() {
-                            if let Some(runtime) = guard.as_mut().and_then(|g| g.as_mut()) {
+                            if let Some(runtime) = guard.as_mut() {
                                 consensus_handled = true;
                                 if let Ok(out) =
                                     runtime.handle(sender, &dispatcher_node.identity, message)
