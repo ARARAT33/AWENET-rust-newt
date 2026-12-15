@@ -453,12 +453,28 @@ mod tests {
         let (file_id, hash) = ids();
         for i in 0..MAX_PENDING_REQUESTS {
             tracker
-                .open(0, 10, PEER_A, PendingOperation::Repair, file_id, i as u32, hash)
+                .open(
+                    0,
+                    10,
+                    PEER_A,
+                    PendingOperation::Repair,
+                    file_id,
+                    i as u32,
+                    hash,
+                )
                 .expect("fill tracker");
         }
         // All previous requests expire at tick 11; a new one must fit.
         let fresh = tracker
-            .open(11, 10, PEER_A, PendingOperation::Repair, file_id, 9999, hash)
+            .open(
+                11,
+                10,
+                PEER_A,
+                PendingOperation::Repair,
+                file_id,
+                9999,
+                hash,
+            )
             .expect("expired entries must be reclaimed");
         assert_eq!(fresh.state, PendingState::Waiting);
         assert_eq!(tracker.len(), MAX_PENDING_REQUESTS);
