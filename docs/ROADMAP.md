@@ -8,7 +8,7 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Done — maintained in CI |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — stream-200 payload dispatch is implemented and passed Linux/Windows CI; remote storage is still incomplete because download responses are not routed into the pending-shard tracker, ACKs are not bound to the expected peer, request IDs are deterministic, placement manifests record planned rather than verified peers, and manifest write errors are ignored |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — stream-200 dispatch is CI-validated; a bounded CSPRNG/peer-bound pending-storage core tracker with 12 tests is now source-present but not yet wired into awe-node. Runtime upload/download/repair still use deterministic IDs, unbound ACK maps and an unpopulated transfer-response map; planned placements and ignored manifest-write errors remain blockers |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
 | 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — UI flows exist, but `/api/messenger/send` still sends plaintext message JSON inside node-to-node transport encryption; core `MessageEnvelope` E2E encryption and recipient durable ACK are not wired into that route; independent-device calls remain unverified |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
@@ -18,7 +18,7 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 
 ## Next up
 
-- Storage request correlation: CSPRNG one-use request IDs; route remote transfer responses into a pending tracker bound to the expected authenticated peer; bind ACKs to the expected peer; reject replay/duplicate/wrong-peer responses; count only verified durable peers; atomically persist only confirmed placements and fail on persistence errors; prove remote-only recovery after source loss
+- Wire the new bounded core pending-storage tracker into upload/download/repair: add transfer-response correlation and operation guards, bind ACKs to the authenticated peer, replace timestamp-derived IDs, persist only confirmed placements atomically, and prove remote-only recovery after source loss
 - Wire measured peer RTT/jitter/loss into the Node transport, /api/status, and bilingual Network UI; distinguish discovered peers, active connections and transport ACKs
 - Federation UX tour with two live nodes and recorded evidence
 - ONECOIN consensus run on three independent nodes with published transcripts

@@ -34,3 +34,13 @@ New module core/src/storage_pending.rs, registered in core/src/lib.rs as pub mod
 3. Persist placement manifests containing only distinct durable-verified peers, atomically, fail-closed on write errors.
 4. Three-process test: stop the source node, reconstruct solely from remote shards.
 5. Resolve the curve25519-dalek advisory and refresh Cargo.lock.
+
+## Follow-up Run 56 — formatting correction and tracker validation
+
+- Main at start: `a3cd4ac156d444c81bdedc5d73991de8c9c64877`; a prior direct-main commit `f42b6ad080c691dfb10e296671837cd0b1f02020` had already added the bounded core pending-storage tracker.
+- The tracker source has 12 unit tests and covers CSPRNG IDs, expected-peer ACK checks, one-use consumption, deadlines, content mismatch, non-durable evidence rejection and capacity bounds. The initial f42 CI failed at formatting before build/tests, so no test pass was claimed for that commit.
+- Commit `343f1eb3d9b22ed6d27c616a799a2aed91a4057f` corrected exactly the two rustfmt line-wrap differences reported by CI. Rust Format Check #49528432530 passed.
+- Workspace CI #49528432552: Ubuntu formatting and `cargo check --workspace --all-targets` passed; Ubuntu tests were still running; Windows formatting passed and Windows build was still running. Architecture and frontend syntax/UI jobs passed, including 7/7 UI tests. Cross-platform build #49528432567 and Security Audit #49528433507 were still running at the time of this log update.
+- No local Rust commands were run because neither cargo nor rustc is installed in the execution container. Do not mark the 12 tracker tests as passed until the workspace CI reports completion.
+- The tracker remains unintegrated into `apps/awe-node/src/main.rs`; no remote storage completion is claimed. The next implementation must add transfer-response correlation and operation guards before wiring it into upload/download/repair.
+- Open PRs were inspected read-only; 18 remain drafts, including storage PRs #93 and #118. No branches or PRs were created or used. Main protection is disabled.

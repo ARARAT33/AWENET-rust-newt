@@ -1,14 +1,27 @@
-# AWEP2P Daily Engineering Status — updated 2026-12-14
+# AWEP2P Daily Engineering Status — updated 2026-12-15
 
-## Latest verified main state
+## Latest main state
 
-- Default branch: main; audited head: 38fd3ae20ec228d76dfb317d7836a239fb77383e.
-- Shared stream-200 payload demultiplexing is now implemented and compiled/tested in Linux and Windows Workspace CI. It repairs the earlier unconditional consensus-dispatch consumption, but does not complete remote storage.
-- Workspace CI #49282357873 (https://github.com/ARARAT33/AWENET/actions/runs/49282357873) passed on Linux and Windows: Linux 663 core tests, Windows 659 core tests, 20 Node tests and 4 product-smoke tests on each platform; format, workspace build, separate product-smoke command, Clippy, architecture and frontend contracts passed. All 7 UI contract tests passed.
-- Cross-platform package build #49286594896 (https://github.com/ARARAT33/AWENET/actions/runs/49286594896) passed for Linux x64/arm64, Windows x64, macOS Intel/Apple Silicon and Android APK/AAB. No clean-device installation is claimed.
-- Security Audit #49282357764 (https://github.com/ARARAT33/AWENET/actions/runs/49282357764) remains failed on RUSTSEC-2026-0620 (curve25519-dalek 4.1.3) and stale Cargo.lock under --locked.
-- Three independent Node processes start in the product smoke test, but storage upload/download occurs on node 1 before it is stopped. Remote-only recovery is not proven.
-- Main-only policy was followed: 152 branch refs were inspected read-only; no branch or PR was created or used. PR #164 remains a draft and was not used. The branch-protection read API returned 403, so its current setting could not be verified.
+- Current main head at this update: `343f1eb3d9b22ed6d27c616a799a2aed91a4057f`.
+- Commit `f42b6ad080c691dfb10e296671837cd0b1f02020` adds `core/src/storage_pending.rs`: 128-bit CSPRNG IDs, a 4,096-entry bound, expected-peer/operation/resource binding, deadline and one-use ACK logic, plus 12 unit tests. It is not yet integrated into the Node API/dispatcher and has no transfer-response correlation method.
+- Rust Format Check #49528432530 passed after formatting-only commit 343f1eb3. Workspace CI #49528432552 had Ubuntu format/build and architecture/frontend checks passed; unit tests and Windows build were still running. Security Audit #49528433507 and Cross-Platform Product #49528432567 were still in progress. No Rust test-suite pass is claimed yet.
+- The local execution container has no cargo/rustc. The GitHub Actions runners are the only Rust validation environment in this run.
+- Main is unprotected (branch endpoint reports `protected=false` and no required checks). 18 open PRs remain drafts; no branches or PRs were created or used. PR #93 and #118 were inspected read-only for storage ACK/atomic-write patterns only.
+
+## Current storage blockers
+
+1. The new core tracker is not wired into `apps/awe-node/src/main.rs`; upload/download/repair still use deterministic timestamp-derived request IDs.
+2. The tracker has ACK validation but no transfer-response correlation method; the receive dispatcher still does not populate pending download responses.
+3. The tracker must enforce operation types (upload/repair ACKs versus download/repair transfers) before integration.
+4. Existing ACK and transfer-response maps are not peer-bound by the tracker; the dispatcher still discards authenticated sender identity for ACKs.
+5. Placement manifests still record planned peers and their write failures are ignored; the existing `core::storage::save_manifest` helper is not used by the storage API/repair path.
+6. No source-loss remote-only reconstruction test exists; the three-process smoke test's storage path remains same-node.
+
+## Evidence classification update
+
+The new tracker is source-present. Ubuntu `cargo check --workspace --all-targets` passed on the formatting-corrected head; unit-test status was still pending at this update. It is not yet integration-tested, multi-node-tested, independent-device-tested or release-verified.
+
+## Previous baseline
 
 ## Evidence classification
 
