@@ -116,6 +116,7 @@ pub mod security;
 pub mod sessions;
 pub mod simulator;
 pub mod storage;
+pub mod storage_pending;
 pub mod store;
 pub mod store_escrow;
 pub mod storefront;
