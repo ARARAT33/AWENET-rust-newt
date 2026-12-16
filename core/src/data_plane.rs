@@ -2,6 +2,7 @@
 //! These are protocol-level objects for authenticated transports. They do not
 //! claim that a live network transfer exists until a transport consumes them.
 
+use crate::storage_pending::StorageAckEvidence;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -228,6 +229,11 @@ pub struct StorageShardAck {
     pub file_id: [u8; 32],
     pub shard_index: u16,
     pub stored_object_id: [u8; 32],
+    /// Remote peer asserts the shard write reached durable storage. ACKs from
+    /// peers that do not carry this assertion (legacy frames decode with
+    /// `false` via the serde default) are never durable placement evidence.
+    #[serde(default)]
+    pub durable: bool,
 }
 
 impl StorageShardAck {
@@ -243,6 +249,31 @@ impl StorageShardAck {
             file_id,
             shard_index,
             stored_object_id,
+            durable: false,
+        }
+    }
+
+    /// Construct an ACK that asserts a durable write. Receivers must only use
+    /// this after the shard payload was durably persisted locally.
+    pub fn new_durable(
+        request_id: [u8; 16],
+        file_id: [u8; 32],
+        shard_index: u16,
+        stored_object_id: [u8; 32],
+    ) -> Self {
+        Self {
+            durable: true,
+            ..Self::new(request_id, file_id, shard_index, stored_object_id)
+        }
+    }
+
+    /// Convert the wire ACK into the pending-storage tracker's evidence type.
+    pub fn evidence(&self) -> StorageAckEvidence {
+        StorageAckEvidence {
+            file_id: self.file_id,
+            shard_index: self.shard_index as u32,
+            object_hash: self.stored_object_id,
+            durable: self.durable,
         }
     }
 }
@@ -425,5 +456,29 @@ mod tests {
 
         assert_eq!(demux_stream_200(b"not a frame"), None);
         assert_eq!(demux_stream_200(b""), None);
+    }
+
+    #[test]
+    fn legacy_ack_without_durable_flag_decodes_as_non_durable() {
+        // A pre-durable ACK frame from an older peer must still decode; it is
+        // treated as non-durable placement evidence (never counted).
+        let legacy = r#"{"version":1,"request_id":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"file_id":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],"shard_index":3,"stored_object_id":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}"#;
+        let ack: StorageShardAck = serde_json::from_str(legacy).unwrap();
+        assert!(!ack.durable);
+        assert!(!ack.evidence().durable);
+    }
+
+    #[test]
+    fn durable_ack_round_trips_and_carries_evidence() {
+        let ack = StorageShardAck::new_durable([1; 16], [2; 32], 3, [4; 32]);
+        assert!(ack.durable);
+        let bytes = serde_json::to_vec(&ack).unwrap();
+        let decoded: StorageShardAck = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, ack);
+        let evidence = decoded.evidence();
+        assert!(evidence.durable);
+        assert_eq!(evidence.file_id, [2; 32]);
+        assert_eq!(evidence.shard_index, 3);
+        assert_eq!(evidence.object_hash, [4; 32]);
     }
 }

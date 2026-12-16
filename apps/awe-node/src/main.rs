@@ -29,6 +29,9 @@ use awep2p_core::passkey_store;
 use awep2p_core::policy::{self, NetworkPolicy};
 use awep2p_core::reputation::NodeReputation;
 use awep2p_core::storage::{encode_shards, recover_shards, LocalNodeStore, StoragePolicy};
+use awep2p_core::storage_pending::{
+    PendingOperation, PendingStorageTracker, RequestId, DEFAULT_REQUEST_TTL_TICKS,
+};
 use awep2p_core::store::{AppCapability, Store};
 use awep2p_core::supervisor::{PeerSupervisor, SupervisorConfig};
 use awep2p_core::user_auth::{user_login_message, UserLogin, UserLoginError};
@@ -71,8 +74,9 @@ const DEFAULT_UI_ADDR: &str = "127.0.0.1:41800";
 type MessengerLog = Arc<Mutex<Vec<serde_json::Value>>>;
 type FederationState = Arc<Mutex<AweNetConfig>>;
 type StorageState = Arc<LocalNodeStore>;
-type PendingAcks = Arc<Mutex<BTreeMap<[u8; 16], StorageShardAck>>>;
+type PendingAcks = Arc<Mutex<BTreeMap<[u8; 16], (String, StorageShardAck)>>>;
 type PendingShards = Arc<Mutex<BTreeMap<[u8; 16], StorageShardTransfer>>>;
+type PendingStorageTrackerState = Arc<Mutex<PendingStorageTracker>>;
 type PolicyState = Arc<Mutex<NetworkPolicy>>;
 
 /// Read runtime policy without silently replacing a poisoned policy with permissive defaults.
@@ -1112,6 +1116,7 @@ struct UiState {
     storage: StorageState,
     pending_acks: PendingAcks,
     pending_shards: PendingShards,
+    storage_tracker: PendingStorageTrackerState,
     policy_state: PolicyState,
     community: CommunityState,
     onecoin_ledger: OnecoinLedgerState,
@@ -2338,6 +2343,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         storage,
         pending_acks,
         pending_shards,
+        storage_tracker,
         policy_state,
         community,
         onecoin_ledger,
@@ -4002,9 +4008,33 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                                     }))
                                                 }
                                             } else if let Some(peer_id) = peer_ids.get(target).copied() {
-                                                let request_id = blake3::hash(
-                                                    format!("upload:{}:{}:{}:{}", hex::encode(file_id), index, target, now_unix()).as_bytes()
-                                                ).as_bytes()[..16].try_into().unwrap_or([0u8; 16]);
+                                                // The request ID is issued by the bounded
+                                                // pending-storage tracker: CSPRNG, bound to the
+                                                // expected placement peer and the shard content.
+                                                // Fail closed when the tracker cannot track it.
+                                                let tracked = storage_tracker.lock().ok().and_then(|mut tracker| {
+                                                    tracker
+                                                        .open(
+                                                            now_unix(),
+                                                            DEFAULT_REQUEST_TTL_TICKS,
+                                                            &hex::encode(peer_id),
+                                                            PendingOperation::Upload,
+                                                            file_id,
+                                                            index as u32,
+                                                            shard_hash,
+                                                        )
+                                                        .ok()
+                                                        .map(|request| request.request_id.0)
+                                                });
+                                                let request_id = match tracked {
+                                                    Some(id) => id,
+                                                    None => {
+                                                        failed.push(serde_json::json!({
+                                                            "shard": index, "node": target, "error": "pending-storage tracker refused the upload request"
+                                                        }));
+                                                        continue;
+                                                    }
+                                                };
                                                 let transfer = StorageShardTransfer::new(
                                                     request_id,
                                                     *node.identity.public.awe_id.as_bytes(),
@@ -4022,6 +4052,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                                 };
                                                 let task_node = node.clone();
                                                 let task_pending_acks = pending_acks.clone();
+                                                let task_tracker = storage_tracker.clone();
                                                 let task_limit = transfer_limit.clone();
                                                 let target_name = target.clone();
                                                 remote_jobs.spawn(async move {
@@ -4034,10 +4065,24 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                                             let mut confirmed = false;
                                                             while tokio::time::Instant::now() < deadline {
                                                                 if let Ok(mut acks) = task_pending_acks.lock() {
-                                                                    if let Some(ack) = acks.remove(&request_id) {
-                                                                        confirmed = ack.file_id == file_id
-                                                                            && ack.shard_index == index as u16
-                                                                            && ack.stored_object_id == shard_hash;
+                                                                    if let Some((ack_sender, ack)) =
+                                                                        acks.remove(&request_id)
+                                                                    {
+                                                                        // One-use tracker validation: the ACK
+                                                                        // must come from the expected peer, match
+                                                                        // the tracked content and assert a durable
+                                                                        // write; duplicates and replays are rejected.
+                                                                        confirmed = task_tracker
+                                                                            .lock()
+                                                                            .map(|mut tracker| {
+                                                                                record_durable_ack(
+                                                                                    &mut tracker,
+                                                                                    &request_id,
+                                                                                    &ack_sender,
+                                                                                    &ack,
+                                                                                )
+                                                                            })
+                                                                            .unwrap_or(false);
                                                                         break;
                                                                     }
                                                                 }
@@ -4289,9 +4334,26 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                     let Some(peer_id) = peer_ids.get(target) else {
                                         continue;
                                     };
-                                    let request_id = blake3::hash(
-                                        format!("download:{}:{}:{}:{}", file_id_hex, index, target, now_unix()).as_bytes()
-                                    ).as_bytes()[..16].try_into().unwrap_or([0u8; 16]);
+                                    let tracked = storage_tracker.lock().ok().and_then(|mut tracker| {
+                                        tracker
+                                            .open(
+                                                now_unix(),
+                                                DEFAULT_REQUEST_TTL_TICKS,
+                                                &hex::encode(peer_id),
+                                                PendingOperation::Download,
+                                                <[u8;32]>::try_from(hex::decode(file_id_hex).unwrap_or_default()).unwrap_or([0;32]),
+                                                index as u32,
+                                                expected_hash,
+                                            )
+                                            .ok()
+                                            .map(|request| request.request_id.0)
+                                    });
+                                    let request_id = match tracked {
+                                        Some(id) => id,
+                                        None => {
+                                            continue;
+                                        }
+                                    };
                                     let request = StorageShardRequest::new(
                                         request_id,
                                         *node.identity.public.awe_id.as_bytes(),
@@ -4477,6 +4539,21 @@ fn data_dir_for_api() -> String {
     } else {
         PathBuf::from(".awep2p").display().to_string()
     }
+}
+
+/// One-use durable-ACK validation for a consumed pending ACK. Returns true
+/// only when the tracker accepts the ACK: the request exists and is waiting,
+/// the sender is the expected placement peer, the deadline has not passed, the
+/// content matches and the remote peer asserted a durable write.
+fn record_durable_ack(
+    tracker: &mut PendingStorageTracker,
+    request_id: &[u8; 16],
+    sender_peer: &str,
+    ack: &StorageShardAck,
+) -> bool {
+    tracker
+        .record_ack(now_unix(), &RequestId(*request_id), sender_peer, &ack.evidence())
+        .is_ok()
 }
 
 fn now_unix() -> u64 {
@@ -4722,6 +4799,7 @@ async fn autonomous_repair_cycle(
     storage: &LocalNodeStore,
     pending_shards: &PendingShards,
     pending_acks: &PendingAcks,
+    storage_tracker: &PendingStorageTrackerState,
     data_dir: &std::path::Path,
     policy: &NetworkPolicy,
 ) {
@@ -4819,19 +4897,26 @@ async fn autonomous_repair_cycle(
                             break;
                         }
                     } else if let Some(source_id) = peer_ids.get(source) {
-                        let request_id = blake3::hash(
-                            format!(
-                                "repair-source:{}:{}:{}:{}",
-                                file_id_hex,
-                                index,
-                                source,
-                                now_unix()
-                            )
-                            .as_bytes(),
-                        )
-                        .as_bytes()[..16]
-                            .try_into()
-                            .unwrap_or([0u8; 16]);
+                        let tracked = storage_tracker.lock().ok().and_then(|mut tracker| {
+                            tracker
+                                .open(
+                                    now_unix(),
+                                    DEFAULT_REQUEST_TTL_TICKS,
+                                    &hex::encode(source_id),
+                                    PendingOperation::Download,
+                                    file_id,
+                                    index as u32,
+                                    expected_hash,
+                                )
+                                .ok()
+                                .map(|request| request.request_id.0)
+                        });
+                        let request_id = match tracked {
+                            Some(id) => id,
+                            None => {
+                                continue;
+                            }
+                        };
                         let request = StorageShardRequest::new(
                             request_id,
                             *node.identity.public.awe_id.as_bytes(),
@@ -4907,19 +4992,26 @@ async fn autonomous_repair_cycle(
                             repaired = true;
                         }
                     } else if let Some(target_id) = peer_ids.get(&target) {
-                        let request_id = blake3::hash(
-                            format!(
-                                "repair-target:{}:{}:{}:{}",
-                                file_id_hex,
-                                index,
-                                target,
-                                now_unix()
-                            )
-                            .as_bytes(),
-                        )
-                        .as_bytes()[..16]
-                            .try_into()
-                            .unwrap_or([0u8; 16]);
+                        let tracked = storage_tracker.lock().ok().and_then(|mut tracker| {
+                            tracker
+                                .open(
+                                    now_unix(),
+                                    DEFAULT_REQUEST_TTL_TICKS,
+                                    &hex::encode(target_id),
+                                    PendingOperation::Repair,
+                                    file_id,
+                                    index as u32,
+                                    expected_hash,
+                                )
+                                .ok()
+                                .map(|request| request.request_id.0)
+                        });
+                        let request_id = match tracked {
+                            Some(id) => id,
+                            None => {
+                                continue;
+                            }
+                        };
                         let transfer = StorageShardTransfer::new(
                             request_id,
                             *node.identity.public.awe_id.as_bytes(),
@@ -4943,11 +5035,22 @@ async fn autonomous_repair_cycle(
                             tokio::time::Instant::now() + std::time::Duration::from_secs(5);
                         while tokio::time::Instant::now() < deadline {
                             if let Ok(mut acks) = pending_acks.lock() {
-                                if let Some(ack) = acks.remove(&request_id) {
-                                    if ack.file_id == file_id
-                                        && ack.shard_index == index as u16
-                                        && ack.stored_object_id == expected_hash
-                                    {
+                                if let Some((ack_sender, ack)) = acks.remove(&request_id) {
+                                    // One-use tracker validation: the ACK must come from
+                                    // the expected peer, match the tracked content and
+                                    // assert a durable write.
+                                    let accepted = storage_tracker
+                                        .lock()
+                                        .map(|mut tracker| {
+                                            record_durable_ack(
+                                                &mut tracker,
+                                                &request_id,
+                                                &ack_sender,
+                                                &ack,
+                                            )
+                                        })
+                                        .unwrap_or(false);
+                                    if accepted {
                                         nodes_value.push(serde_json::Value::String(target.clone()));
                                         repaired = true;
                                     }
@@ -5138,6 +5241,8 @@ async fn run_product() -> Result<()> {
     });
     let pending_acks: PendingAcks = Arc::new(Mutex::new(BTreeMap::new()));
     let pending_shards: PendingShards = Arc::new(Mutex::new(BTreeMap::new()));
+    let storage_tracker: PendingStorageTrackerState =
+        Arc::new(Mutex::new(PendingStorageTracker::new()));
     let federation_path = data_dir.join("awenet.json");
     let policy_path = data_dir.join("policy.json");
     let initial_policy = policy::load_or_create(&policy_path).map_err(anyhow::Error::msg)?;
@@ -5232,6 +5337,7 @@ async fn run_product() -> Result<()> {
     let repair_storage = storage.clone();
     let repair_pending_shards = pending_shards.clone();
     let repair_pending_acks = pending_acks.clone();
+    let repair_storage_tracker = storage_tracker.clone();
     let repair_policy = policy_state.clone();
     let repair_data_dir = data_dir.clone();
     tokio::spawn(async move {
@@ -5242,6 +5348,7 @@ async fn run_product() -> Result<()> {
                 &repair_storage,
                 &repair_pending_shards,
                 &repair_pending_acks,
+                &repair_storage_tracker,
                 &repair_data_dir,
                 &policy,
             )
@@ -5445,6 +5552,7 @@ async fn run_product() -> Result<()> {
     let dispatcher_storage = storage.clone();
     let dispatcher_messenger = messenger.clone();
     let dispatcher_acks = pending_acks.clone();
+    let dispatcher_tracker = storage_tracker.clone();
     let dispatcher_policy = policy_state.clone();
     let dispatcher_community = community.clone();
     let dispatcher_consensus = consensus_state.clone();
@@ -6237,8 +6345,13 @@ async fn run_product() -> Result<()> {
                 }
                 if let Ok(ack) = serde_json::from_slice::<StorageShardAck>(&payload) {
                     if ack.version == awep2p_core::data_plane::STORAGE_PROTOCOL_VERSION {
+                        // The transport-authenticated sender is carried with the ACK
+                        // so the consumer's one-use tracker validation can bind the
+                        // response to the expected placement peer. A rejected ACK
+                        // never becomes placement evidence.
+                        let sender_peer = hex::encode(sender);
                         if let Ok(mut pending) = dispatcher_acks.lock() {
-                            pending.insert(ack.request_id, ack);
+                            pending.insert(ack.request_id, (sender_peer, ack));
                         }
                     }
                     continue;
@@ -6285,7 +6398,8 @@ async fn run_product() -> Result<()> {
                 let Ok(object_id) = dispatcher_storage.put(&transfer.payload) else {
                     continue;
                 };
-                let ack = StorageShardAck::new(
+                // The shard was durably persisted locally; the ACK asserts it.
+                let ack = StorageShardAck::new_durable(
                     transfer.request_id,
                     transfer.file_id,
                     transfer.shard_index,
@@ -6296,6 +6410,11 @@ async fn run_product() -> Result<()> {
                         .send_to_peer(&sender, STORAGE_STREAM, bytes)
                         .await;
                 }
+            }
+            // Reclaim satisfied/expired tracker entries so the bounded pending
+            // storage tracker cannot grow without limit across cycles.
+            if let Ok(mut tracker) = dispatcher_tracker.lock() {
+                tracker.sweep(now_unix());
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -6337,6 +6456,7 @@ async fn run_product() -> Result<()> {
             let api_storage = storage.clone();
             let api_pending_acks = pending_acks.clone();
             let api_pending_shards = pending_shards.clone();
+            let api_storage_tracker = storage_tracker.clone();
             let api_federation_path = federation_path.clone();
             let api_policy = policy_state.clone();
             let api_community = community.clone();
@@ -6371,6 +6491,7 @@ async fn run_product() -> Result<()> {
                         storage: api_storage,
                         pending_acks: api_pending_acks,
                         pending_shards: api_pending_shards,
+                        storage_tracker: api_storage_tracker,
                         policy_state: api_policy,
                         community: api_community,
                         onecoin_ledger: api_onecoin_ledger,
@@ -7271,3 +7392,4 @@ mod site_cleanup_pending_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+

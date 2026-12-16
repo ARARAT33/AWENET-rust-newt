@@ -44,3 +44,35 @@ New module core/src/storage_pending.rs, registered in core/src/lib.rs as pub mod
 - No local Rust commands were run because neither cargo nor rustc is installed in the execution container. Do not mark the 12 tracker tests as passed until the workspace CI reports completion.
 - The tracker remains unintegrated into `apps/awe-node/src/main.rs`; no remote storage completion is claimed. The next implementation must add transfer-response correlation and operation guards before wiring it into upload/download/repair.
 - Open PRs were inspected read-only; 18 remain drafts, including storage PRs #93 and #118. No branches or PRs were created or used. Main protection is disabled.
+
+## Run 57 — pending-storage tracker wired into the node dispatcher
+
+- Main at start: `7cd31461c57049615e727a5bdc9e0f389f21478e` (Run 56's docs/status commits). No non-draft PRs; 18 open drafts remain superseded or review-gated.
+- This slice implements the logged next priority 1 and 2: wire `PendingStorageTracker` into `apps/awe-node/src/main.rs` and replace the second-resolution BLAKE3 request IDs with tracker-issued CSPRNG IDs.
+
+### Core (`core/src/data_plane.rs`)
+- `StorageShardAck` gains `#[serde(default)] pub durable: bool` so legacy ACK frames keep decoding (as non-durable), plus `new_durable(...)` for receivers that durably persisted the shard, and `evidence()` converting the wire ACK into the tracker's `StorageAckEvidence`.
+- New tests: legacy ACK without the `durable` field decodes with `durable = false` and never counts as evidence; durable ACK round-trips and carries complete evidence.
+
+### Node (`apps/awe-node/src/main.rs`)
+- Shared `PendingStorageTrackerState` (bounded 4096-entry tracker) created alongside `pending_acks`/`pending_shards`, passed to the UI state, the dispatcher and the autonomous repair cycle.
+- Upload (`/api/storage/put`), download (`/api/storage/get`) and repair (source request and target transfer) paths now open a tracker request before sending any shard frame; the wire request ID is the tracker's CSPRNG ID bound to the hex-encoded expected peer, operation, file ID, shard index and expected hash. If the tracker refuses (full, entropy failure), the transfer is not sent: fail closed.
+- The dispatcher carries the transport-authenticated ACK sender with each ACK (`PendingAcks` now maps request ID to `(sender, ack)`), so the consuming waiter performs the one-use `record_ack(now, request_id, sender, evidence)`. Durable placement is confirmed only when the tracker accepts: expected peer match, content match, deadline, durable assertion, one-use (replays and duplicates rejected). The old loose field-equality confirmation is gone; the "remote storage ACK not confirmed" downgrade warning still reports honestly when no valid ACK arrives.
+- The inbound shard handler answers with `StorageShardAck::new_durable` only after `storage.put` succeeded, so an ACK is a durable-write assertion, never a transport receipt.
+- The dispatcher sweeps the tracker each cycle so satisfied/expired entries are reclaimed and the tracker stays bounded.
+
+### Validation
+- No Rust toolchain in this run container: no local cargo build/test/clippy was run and no pass is claimed. Workspace CI (fmt, check, test, clippy -D warnings, product smoke) on the pushed head is the validation gate.
+- Static self-checks done by hand: no line exceeds rustfmt's 100-column width, the `record_ack` call sites are factored into a single `record_durable_ack` helper to keep formatting deterministic, all tracker state plumbing (UiState field, destructure, construction, dispatcher/repair clones) is consistent, and no other `PendingAcks` consumer remains on the old map value type.
+
+### Not done in this slice (honest limits)
+- Placement manifests still store planned placements; persisting only distinct durable-verified peers is the next slice (now unblocked: the tracker produces the evidence).
+- Download/repair-source responses are transfers (no ACK), so their tracker entries expire and are swept; transfer-response correlation via `pending_shards` is unchanged.
+- curve25519-dalek RUSTSEC-2026-0620 and Cargo.lock refresh remain open. Messenger E2E wiring, Tauri sidecar lifecycle, Android JNI exports and Windows/Linux service adapters are unchanged.
+- The three-process "stop the source node and reconstruct from remote shards" test is still pending.
+
+### Next priorities
+1. Persist placement manifests containing only distinct durable-verified peers, atomically, fail-closed on write errors.
+2. Three-process test: stop the source node, reconstruct solely from remote shards.
+3. Resolve the curve25519-dalek advisory and refresh Cargo.lock.
+4. Messenger E2E encryption wiring and recipient application ACKs.
