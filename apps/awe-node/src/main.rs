@@ -281,6 +281,71 @@ fn ack_is_expected(
         .unwrap_or(false)
 }
 
+/// Try to deliver an inbound shard transfer to the waiter of the
+/// `Download` request it answers. Returns `None` when the transfer was
+/// correlated (tracker request consumed one-use) and queued in
+/// `PendingShards` for its consumer; returns the transfer back when it
+/// was not delivered — unknown/wrong-peer/wrong-content/expired/replayed
+/// (an ordinary unsolicited inbound upload), a poisoned lock, or no
+/// correlation capacity — so the caller can still persist it through
+/// the inbound-upload path instead of dropping the bytes.
+///
+/// Capacity is checked (after pruning expired entries) while holding
+/// the `PendingShards` lock, and the tracker request is consumed only
+/// once delivery is guaranteed. The dispatcher previously called
+/// `record_transfer` first and inserted afterwards: when the bounded
+/// map was full (256 unconsumed responses), the one-use request was
+/// already consumed, the shard was neither delivered nor stored, and
+/// the waiter timed out with no way for a retransmit to ever match.
+/// Lock order is pending-then-tracker, matching the ACK consumers.
+fn correlate_shard_transfer(
+    pending_shards: &PendingShards,
+    tracker: &PendingStorageTrackerState,
+    transfer: StorageShardTransfer,
+    sender_peer: &str,
+    now_unix: u64,
+) -> Option<StorageShardTransfer> {
+    let Ok(mut pending) = pending_shards.lock() else {
+        return Some(transfer);
+    };
+    prune_expired_pending(&mut pending, now_unix, PENDING_RESPONSE_TTL_SECS);
+    if pending.contains_key(&transfer.request_id) || pending.len() >= MAX_PENDING_SHARDS {
+        return Some(transfer);
+    }
+    let evidence = StorageTransferEvidence {
+        file_id: transfer.file_id,
+        shard_index: u32::from(transfer.shard_index),
+        object_hash: transfer.payload_hash,
+    };
+    let correlated = tracker
+        .lock()
+        .map(|mut tracker| {
+            tracker
+                .record_transfer(
+                    now_unix,
+                    &RequestId(transfer.request_id),
+                    sender_peer,
+                    &evidence,
+                )
+                .is_ok()
+        })
+        .unwrap_or(false);
+    if !correlated {
+        return Some(transfer);
+    }
+    // Capacity and absence of a duplicate were verified above under
+    // this same lock, so the bounded insert cannot refuse.
+    let request_id = transfer.request_id;
+    let stored = insert_pending_bounded(
+        &mut pending,
+        request_id,
+        (now_unix, transfer),
+        MAX_PENDING_SHARDS,
+    );
+    debug_assert!(stored);
+    None
+}
+
 type PolicyState = Arc<Mutex<NetworkPolicy>>;
 
 /// Read runtime policy without silently replacing a poisoned policy with permissive defaults.
@@ -7443,45 +7508,24 @@ async fn run_product() -> Result<()> {
                 // Response correlation: if this transfer answers one of our
                 // outstanding Download requests (download or repair-source
                 // fetch), the tracker binds it to the expected peer, content
-                // and deadline and consumes the request one-use. Deliver it
-                // to the waiting consumer via PendingShards instead of
-                // storing it as an unsolicited inbound upload and ACKing it.
-                // Any rejection (unknown ID = ordinary inbound upload, wrong
-                // peer/content, expired, replay) falls through to the
-                // existing inbound-upload path unchanged.
-                let evidence = StorageTransferEvidence {
-                    file_id: transfer.file_id,
-                    shard_index: u32::from(transfer.shard_index),
-                    object_hash: transfer.payload_hash,
-                };
-                let correlated = dispatcher_tracker
-                    .lock()
-                    .map(|mut tracker| {
-                        tracker
-                            .record_transfer(
-                                now_unix(),
-                                &RequestId(transfer.request_id),
-                                &hex::encode(sender),
-                                &evidence,
-                            )
-                            .is_ok()
-                    })
-                    .unwrap_or(false);
-                if correlated {
-                    if let Ok(mut pending) = dispatcher_shards.lock() {
-                        // If the bounded map refuses it (full/duplicate), the
-                        // tracker request is already consumed; the waiter
-                        // times out and may retry with a fresh request rather
-                        // than the frame being silently reclassified.
-                        insert_pending_bounded(
-                            &mut pending,
-                            transfer.request_id,
-                            (now_unix(), transfer),
-                            MAX_PENDING_SHARDS,
-                        );
-                    }
+                // and deadline and consumes the request one-use, and the
+                // shard is queued for the waiting consumer via
+                // PendingShards. Anything not delivered (unknown ID =
+                // ordinary inbound upload, wrong peer/content, expired,
+                // replay, or no correlation capacity) is handed back and
+                // falls through to the existing inbound-upload path
+                // unchanged, so its bytes are persisted and ACKed rather
+                // than dropped; a capacity refusal also leaves the
+                // tracker request Waiting for a retransmit.
+                let Some(transfer) = correlate_shard_transfer(
+                    &dispatcher_shards,
+                    &dispatcher_tracker,
+                    transfer,
+                    &hex::encode(sender),
+                    now_unix(),
+                ) else {
                     continue;
-                }
+                };
                 let Ok(object_id) = dispatcher_storage.put(&transfer.payload) else {
                     continue;
                 };
@@ -8912,6 +8956,146 @@ mod pending_bounds_tests {
             .request_id
             .0;
         assert!(!super::ack_is_expected(&tracker, &download_id, &sender));
+    }
+
+    fn download_tracker_and_transfer(
+        now: u64,
+    ) -> (
+        super::PendingStorageTrackerState,
+        String,
+        super::StorageShardTransfer,
+    ) {
+        let tracker = push_tracker();
+        let peer = [3u8; 32];
+        let sender = hex::encode(peer);
+        let payload = b"shard-bytes".to_vec();
+        let hash = *blake3::hash(&payload).as_bytes();
+        let request_id = tracker
+            .lock()
+            .unwrap()
+            .open(
+                now,
+                600,
+                &sender,
+                super::PendingOperation::Download,
+                [7u8; 32],
+                5,
+                hash,
+            )
+            .expect("open download")
+            .request_id
+            .0;
+        let transfer =
+            super::StorageShardTransfer::new(request_id, peer, [7u8; 32], 5, 12, 11, payload);
+        (tracker, sender, transfer)
+    }
+
+    fn fill_pending_shards(pending: &super::PendingShards, inserted_at: u64, avoid: [u8; 16]) {
+        let mut map = pending.lock().unwrap();
+        for i in 0..MAX_PENDING_SHARDS {
+            let mut id = [0u8; 16];
+            id[..2].copy_from_slice(&(i as u16).to_be_bytes());
+            if id == avoid {
+                id[15] ^= 0xff;
+            }
+            let dummy =
+                super::StorageShardTransfer::new(id, [3u8; 32], [7u8; 32], 5, 12, 1, vec![1]);
+            assert!(insert_pending_bounded(
+                &mut map,
+                id,
+                (inserted_at, dummy),
+                MAX_PENDING_SHARDS
+            ));
+        }
+        assert_eq!(map.len(), MAX_PENDING_SHARDS);
+    }
+
+    #[test]
+    fn full_pending_shards_neither_consumes_request_nor_drops_transfer() {
+        // Regression: the dispatcher consumed the one-use Download
+        // request via record_transfer before inserting into the bounded
+        // PendingShards map. When the map was full the shard was dropped
+        // undelivered and unstored, and no retransmit could ever match
+        // the already-consumed request.
+        let (tracker, sender, transfer) = download_tracker_and_transfer(1_000);
+        let request_id = transfer.request_id;
+        let pending: super::PendingShards =
+            std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        fill_pending_shards(&pending, 1_000, request_id);
+
+        let handed_back =
+            super::correlate_shard_transfer(&pending, &tracker, transfer, &sender, 1_001)
+                .expect("undeliverable transfer is handed back for the upload path");
+        assert_eq!(handed_back.request_id, request_id);
+        // Not consumed: a retransmit can still satisfy the waiter.
+        assert_eq!(tracker.lock().unwrap().waiting_count(), 1);
+        assert_eq!(pending.lock().unwrap().len(), MAX_PENDING_SHARDS);
+
+        // Once a slot frees, the same transfer correlates and is queued.
+        pending.lock().unwrap().pop_first();
+        assert!(
+            super::correlate_shard_transfer(&pending, &tracker, handed_back, &sender, 1_002)
+                .is_none()
+        );
+        assert_eq!(tracker.lock().unwrap().waiting_count(), 0);
+        let queued = pending.lock().unwrap();
+        assert_eq!(
+            queued.get(&request_id).map(|(_, t)| t.payload.clone()),
+            Some(b"shard-bytes".to_vec())
+        );
+    }
+
+    #[test]
+    fn expired_pending_shards_do_not_block_correlation() {
+        // A map full of entries past the response TTL must make room by
+        // pruning, not refuse a fresh legitimate response.
+        let (tracker, sender, transfer) = download_tracker_and_transfer(1_000);
+        let request_id = transfer.request_id;
+        let pending: super::PendingShards =
+            std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        fill_pending_shards(&pending, 1_000, request_id);
+
+        assert!(super::correlate_shard_transfer(
+            &pending,
+            &tracker,
+            transfer,
+            &sender,
+            1_000 + super::PENDING_RESPONSE_TTL_SECS + 1
+        )
+        .is_none());
+        assert_eq!(tracker.lock().unwrap().waiting_count(), 0);
+        let queued = pending.lock().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(queued.contains_key(&request_id));
+    }
+
+    #[test]
+    fn uncorrelated_transfer_is_handed_back_untouched() {
+        // Unknown ID (ordinary inbound upload) and wrong-peer responses
+        // keep the existing fall-through semantics: handed back for the
+        // upload path, tracker and pending map untouched.
+        let (tracker, sender, transfer) = download_tracker_and_transfer(1_000);
+        let pending: super::PendingShards =
+            std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+
+        let handed_back = super::correlate_shard_transfer(
+            &pending,
+            &tracker,
+            transfer,
+            &hex::encode([4u8; 32]),
+            1_001,
+        )
+        .expect("wrong-peer transfer is handed back");
+        assert_eq!(tracker.lock().unwrap().waiting_count(), 1);
+        assert!(pending.lock().unwrap().is_empty());
+
+        // The legitimate response from the expected peer still correlates.
+        assert!(
+            super::correlate_shard_transfer(&pending, &tracker, handed_back, &sender, 1_002)
+                .is_none()
+        );
+        assert_eq!(tracker.lock().unwrap().waiting_count(), 0);
+        assert_eq!(pending.lock().unwrap().len(), 1);
     }
 
     #[test]
