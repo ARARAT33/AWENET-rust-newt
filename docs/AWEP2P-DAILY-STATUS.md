@@ -2,7 +2,7 @@
 
 ## Latest main state
 
-- Current main HEAD: `40e4dbff05f7e05e9bbd87384726710702f5d033` (documentation-only Run 58 update).
+- Main HEAD at source-audit start: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`; Run 58 documentation updates were committed as `40e4dbf` and `a4b879d`.
 - Latest Rust source head: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`.
 - Default branch remains `main`; no non-main branch was used, created, updated or deleted. No PR was created.
 - Repository tree: 271 entries, not truncated. 18 open PRs were all drafts at inspection; no non-PR open issues were found.
