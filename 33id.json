@@ -1,0 +1,62 @@
+{
+  "$schema": "https://33id.awe/schemas/project-manifest.schema.json",
+  "auditedAt": "2026-12-16",
+  "auditedCommit": "d641be6fdf7c8b3c96cd5fa770f1767f4e94b710",
+  "capabilities": [
+    "implemented: Rust workspace (core + apps/awe-node), version 0.1.0, edition 2021",
+    "implemented: cryptographic node identity and authenticated transport primitives (core/src/identity.rs, core/src/crypto.rs)",
+    "implemented: peer/discovery/routing primitives and Network Control three-node bootstrap (control-plane smoke on an earlier validated head; not storage durability)",
+    "implemented: content-addressed local store, erasure-coded shards, replication/repair models (core/src/storage.rs)",
+    "implemented: bounded pending-storage tracker with CSPRNG one-use request IDs, peer-bound durable-ACK validation for upload/repair, and transfer correlation for download/repair-source (core/src/storage_pending.rs; latest changes uncompiled locally, CI must verify)",
+    "implemented: bounded dispatcher response-correlation maps for pending ACKs (4096) and pending shards (256), first-response-wins, no eviction of waiting entries",
+    "simulated: deterministic discrete-tick network simulator (core/src/simulator.rs) - simulation only, not a real decentralized network and not evidence of multi-node behavior",
+    "planned: 33ID identity interface, device approval, and integration-manifest conformance beyond this file",
+    "planned: NAT traversal, stable public API/SDK, resource-sharing task scheduling with safe execution",
+    "missing: remote-only three-node shard reconstruction after source loss (not demonstrated)",
+    "missing: messenger recipient end-to-end encryption wired into the runtime (core primitive only; user content is plaintext inside hop-encrypted transport)",
+    "implemented: confirmed_remote/unconfirmed_remote placement accounting in /api/storage/put; status stored only with zero unconfirmed placements, manifest records placements_confirmed vs placements_planned and surfaces manifest-write failure (uncompiled locally, CI must verify)",
+    "missing: read-back/restart/source-loss proof that confirmed placements survive; durable ACK is peer attestation only",
+    "implemented: CSPRNG tracker-issued request ID for /api/storage/push, fail-closed 503 when the tracker refuses (uncompiled locally, CI must verify)",
+    "missing: atomic crash-safe persistence for economy snapshots and ONECOIN ledger",
+    "missing: 33ID conformance assessment - no score or grade is claimed",
+    "implemented: CSPRNG group/channel/message IDs (core/src/random_id.rs; replaces predictable timestamp-derived IDs, uncompiled locally)",
+    "implemented: fail-closed user-controlled resource-sharing limits, disabled by default (core/src/resource_limits.rs)",
+    "implemented: full-jitter reconnect backoff in peer supervisor (core/src/supervisor.rs)",
+    "implemented: admission rate-limit eviction cannot reset throttled peer/IP buckets (core/src/limits.rs)",
+    "implemented: local vault key derived from password+salt; stored PHC hash no longer decrypts the vault (core/src/identity.rs)",
+    "implemented: owner resource-limit settings + task-admission API (fail-closed, sharing disabled by default); real three-node in-process integration test over authenticated transport (core/tests/multinode.rs, not simulator; uncompiled locally, CI must run it)",
+    "implemented: non-contributory (low-order) X25519 public keys rejected in transport handshake, onion layers and messenger sessions (core/src/network.rs, core/src/messenger.rs; uncompiled locally, CI must verify)",
+    "implemented: strict storage-frame validation before routing - demux requires verify() (version, shard bounds, payload hash, 1..=4MiB payload, capped request max_bytes), deny_unknown_fields on storage frames, inbound transfers obey local allows_shard policy (core/src/data_plane.rs, apps/awe-node/src/main.rs; uncompiled locally)",
+    "implemented: secret-file packages derive payload key with Argon2id (kdf=argon2id-v1; legacy single-SHA-256 packages remain readable, unknown KDF fails closed); empty vault/secret-file passwords refused on creation (core/src/storage.rs, core/src/identity.rs; uncompiled locally)",
+    "implemented: discovery announcements must bind node_id to the signing key's AWE-ID; full peer directory reclaims expired entries and rejects newcomers instead of evicting live peers (core/src/discovery.rs; uncompiled locally)",
+    "implemented: stream-100 peer-growable state bounded (messenger log/messages/members 4096, groups/channels 512, drop-newcomer), max_message_bytes policy enforced, messenger/call recipient must be this node, group upserts require local membership, group/channel messages deduplicated by id (apps/awe-node/src/main.rs; uncompiled locally)"
+  ],
+  "conformance": {
+    "evidence": [
+      "https://github.com/ARARAT33/AWENET/commit/cf4d478ed0f702dbf7d93af3ddc4b5195e4bd09e",
+      "https://github.com/ARARAT33/AWENET/commit/d641be6fdf7c8b3c96cd5fa770f1767f4e94b710",
+      "https://github.com/ARARAT33/AWENET/blob/cf4d478ed0f702dbf7d93af3ddc4b5195e4bd09e/docs/AWEP2P-DAILY-STATUS.md",
+      "https://github.com/ARARAT33/AWENET/blob/cf4d478ed0f702dbf7d93af3ddc4b5195e4bd09e/core/src/storage_pending.rs",
+      "https://github.com/ARARAT33/AWENET/blob/cf4d478ed0f702dbf7d93af3ddc4b5195e4bd09e/apps/awe-node/src/main.rs"
+    ],
+    "grade": "Not graded",
+    "maturityLevel": 0,
+    "score": null,
+    "status": "documented"
+  },
+  "deployment": "Local-first node binary (apps/awe-node) with desktop/Android packaging scaffolding; static/local only, no hosted backend.",
+  "identity": {
+    "notes": "AWENET has its own cryptographic node identity (core/src/identity.rs) and authenticated transport, but no 33ID identity/authentication interface, device-approval standard, or integration SDK conformance is implemented yet. Compatibility is therefore not-implemented, not partial.",
+    "standard": "33ID",
+    "status": "not-implemented"
+  },
+  "infrastructure": {
+    "backendRequired": false,
+    "hosting": "none (local-first node; no paid VPS, database, API, or Cloudflare Workers/Functions/R2)",
+    "paidServices": false
+  },
+  "project": "AWENET",
+  "repository": "https://github.com/ARARAT33/AWENET",
+  "role": "Decentralized networking and resource-sharing infrastructure for the AWE ecosystem (Rust workspace: core library + awe-node). Governed by 33ID standards; no runtime dependency on the 33ID website or repository.",
+  "schemaVersion": 1
+}
