@@ -1,29 +1,50 @@
-# AWEP2P Daily Engineering Status — updated 2026-12-15
+# AWEP2P Daily Engineering Status — updated 2026-12-16
 
 ## Latest main state
 
-- Current main head at this update: `343f1eb3d9b22ed6d27c616a799a2aed91a4057f`.
-- Commit `f42b6ad080c691dfb10e296671837cd0b1f02020` adds `core/src/storage_pending.rs`: 128-bit CSPRNG IDs, a 4,096-entry bound, expected-peer/operation/resource binding, deadline and one-use ACK logic, plus 12 unit tests. It is not yet integrated into the Node API/dispatcher and has no transfer-response correlation method.
-- Rust Format Check #49528432530 passed after formatting-only commit 343f1eb3. Workspace CI #49528432552 had Ubuntu format/build and architecture/frontend checks passed; unit tests and Windows build were still running. Security Audit #49528433507 and Cross-Platform Product #49528432567 were still in progress. No Rust test-suite pass is claimed yet.
-- The local execution container has no cargo/rustc. The GitHub Actions runners are the only Rust validation environment in this run.
-- Main is unprotected (branch endpoint reports `protected=false` and no required checks). 18 open PRs remain drafts; no branches or PRs were created or used. PR #93 and #118 were inspected read-only for storage ACK/atomic-write patterns only.
+- Current main HEAD: `40e4dbff05f7e05e9bbd87384726710702f5d033` (documentation-only Run 58 update).
+- Latest Rust source head: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`.
+- Default branch remains `main`; no non-main branch was used, created, updated or deleted. No PR was created.
+- Repository tree: 271 entries, not truncated. 18 open PRs were all drafts at inspection; no non-PR open issues were found.
+- Branch-protection reads returned HTTP 403, so main protection could not be verified. No protection setting was changed.
+- The latest source commit partially wires the bounded CSPRNG/peer-bound ACK tracker into upload/download-request/repair. It does not complete remote retrieval or durable placement metadata.
+
+### CI evidence for source head a80b923
+
+- Workspace CI [#49729091106](https://github.com/ARARAT33/AWENET/actions/runs/49729091106) and Rust Format Check [#49729091127](https://github.com/ARARAT33/AWENET/actions/runs/49729091127) failed at rustfmt on both Ubuntu and Windows. The reported diff is a multiline formatting change in `record_durable_ack` plus one extra blank line at EOF. Workspace build, tests, product smoke and Clippy were skipped.
+- Architecture integrity and frontend syntax/UI contract jobs passed in Workspace CI.
+- Cross-Platform Product [#49729091074](https://github.com/ARARAT33/AWENET/actions/runs/49729091074) passed six package-build jobs (Linux x64/ARM64, Windows x64, macOS Intel/Apple Silicon, Android APK/AAB). Release publication was skipped.
+- Security Audit [#49729091114](https://github.com/ARARAT33/AWENET/actions/runs/49729091114) failed on `curve25519-dalek 4.1.3` / RUSTSEC-2026-0620 and a stale Cargo.lock detected by `cargo test --locked --workspace`. Candidate artifact [16968080777](https://github.com/ARARAT33/AWENET/actions/runs/49729091114/artifacts/16968080777) is not a verified fix.
+- No local Rust build/test was run: the execution container has no cargo/rustc and direct GitHub DNS resolution failed. No Rust test pass is claimed for a80b923.
 
 ## Current storage blockers
 
-1. The new core tracker is not wired into `apps/awe-node/src/main.rs`; upload/download/repair still use deterministic timestamp-derived request IDs.
-2. The tracker has ACK validation but no transfer-response correlation method; the receive dispatcher still does not populate pending download responses.
-3. The tracker must enforce operation types (upload/repair ACKs versus download/repair transfers) before integration.
-4. Existing ACK and transfer-response maps are not peer-bound by the tracker; the dispatcher still discards authenticated sender identity for ACKs.
-5. Placement manifests still record planned peers and their write failures are ignored; the existing `core::storage::save_manifest` helper is not used by the storage API/repair path.
-6. No source-loss remote-only reconstruction test exists; the three-process smoke test's storage path remains same-node.
+1. The receive dispatcher never populates `PendingShards`. Incoming transfers are stored as inbound objects and ACKed rather than delivered to the waiting download/repair request.
+2. `PendingStorageTracker::record_ack` does not restrict ACKs to Upload/Repair operations. Repair-source requests currently use the Download operation.
+3. `PendingAcks` is unbounded and retains arbitrary ACK IDs before tracker validation; `PendingShards` also needs an explicit bound and one-use correlation.
+4. `/api/storage/push` still uses a timestamp-derived BLAKE3 request ID.
+5. Upload counts transport sends as `sent_remote`, persists planned placements, ignores manifest-write errors and can return `stored` when only ACK warnings exist.
+6. The desktop storage helper/tests still say ACKs are “not peer-bound”; that wording is stale for upload/repair ACKs, but the backend still needs explicit confirmed/unknown placement counts.
+7. Remote-only three-node reconstruction after source loss is not demonstrated.
+8. Economy snapshots and ONECOIN ledger persistence in `economy_api.rs` still use direct `std::fs::write` and need atomic crash-safe persistence.
 
-## Evidence classification update
+## Current evidence classification
 
-The new tracker is source-present. Ubuntu `cargo check --workspace --all-targets` passed on the formatting-corrected head; unit-test status was still pending at this update. It is not yet integration-tested, multi-node-tested, independent-device-tested or release-verified.
+| Capability | Source | Build/compile evidence | Test evidence | Multi-node / device / release |
+|---|---|---|---|---|
+| Stream-200 payload demux | Present | Earlier Linux/Windows workspace build passed | Demux unit tests passed on source head 706ff9d | Runtime storage proof still open |
+| Pending-storage tracker core | Present | Latest Workspace CI stopped at rustfmt; cross-platform package builds passed | 12 unit tests exist; not run on a80b923 | Not proven |
+| Upload/repair peer-bound ACK path | Partially integrated | Six cross-platform package builds passed; workspace validation skipped | No latest-head runtime ACK tests | Not proven |
+| Remote storage retrieval | Incomplete | Not established as working | No response-correlation test | No remote-only recovery |
+| Network Control / three-node bootstrap | Present | Previously compiled | Product control-plane smoke passed on earlier validated head | Control-plane only; not storage durability |
+| Messenger E2E runtime | Core primitive only | Earlier compile evidence | Primitive tests only | API integration/device proof absent |
+| Desktop/Android packages | Present | Six package-build jobs passed | Build checks only | Installation/device/release proof absent |
 
-## Previous baseline
+`Compiled`, `unit-tested`, `integration-tested`, `multi-node-tested`, `independent-device-tested` and `release-verified` remain separate evidence levels.
 
-## Evidence classification
+## Historical baseline — 2026-12-15
+
+## Evidence classification (historical)
 
 | Capability | Source-present | Compiled | Unit-tested | Integration-tested | Multi-node-tested | Independent-device-tested | Release-verified |
 |---|---|---|---|---|---|---|---|

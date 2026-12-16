@@ -28,9 +28,9 @@ Check an item only when code and repeatable evidence demonstrate it.
 - [ ] The bounded tracker is fully integrated: upload/repair ACKs are currently peer-bound and CSPRNG IDs are used for upload/download/repair request creation, but operation-specific ACK guards, one-use transfer-response correlation, bounded pending maps, `/api/storage/push` CSPRNG IDs and runtime tests remain incomplete.
 - [x] Core stream-200 payload demultiplexer routes storage ACK/request/transfer frames separately from consensus; unit tests cover all three storage frame types, a consensus vote, and unknown/empty payloads. Verified by Linux and Windows Workspace CI on 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e.
 - [ ] Runtime dispatcher integration test proves those frames reach the correct handler with the consensus runtime both enabled and disabled; the helper unit tests alone do not prove the complete receive-loop behavior.
-- [ ] A remote StorageShardTransfer response matching a pending download/repair request is routed into a one-use response tracker bound to the authenticated sender, request ID, file ID, shard index and expected hash; unsolicited uploads remain a separate path.
-- [ ] Desktop upload results do not treat `sent_remote`, transport receipt, or unbound application ACK responses as verified replicas; they report these as unverified until the ACK is matched to the expected authenticated peer and durable object hash.
-- [ ] Missing, late or mismatched application ACKs remain pending/unknown; they never increase verified replica counts or produce a `stored` result.
+- [ ] A remote `StorageShardTransfer` response matching a pending download/repair request is routed into a bounded one-use response tracker bound to authenticated sender, request ID, file ID, shard index, expected hash and size; unsolicited uploads remain a separate path. Current dispatcher does not populate `PendingShards`.
+- [ ] Desktop upload results do not treat `sent_remote`, transport receipt, or an API `stored` status with ACK warnings as verified replicas; they display explicit distinct peer-bound durable ACK counts and unknown placements. The helper/tests still contain stale “not peer-bound” wording.
+- [ ] Missing, late or mismatched application ACKs remain pending/unknown; they never increase verified replica counts or produce a `stored` result. Current warning-only upload path can still return `stored`, so this gate is not satisfied.
 - [ ] Placement manifests are atomically persisted; manifest-write errors fail the upload and no unverified placement is committed.
 - [ ] A three-process acceptance test kills the source after upload and reconstructs the original bytes using only verified remote shards.
 - [ ] Download fetches remote shards and reconstructs the original bytes.
@@ -77,7 +77,7 @@ Check an item only when code and repeatable evidence demonstrate it.
 ## Status rule
 A checked box requires a linked test, CI run, or reproducible operator procedure. A module existing or compiling is not enough. The current classification and work tracks are in [daily status](AWEP2P-DAILY-STATUS.md).
 
-## Latest CI evidence — 2026-12-15 (in progress)
+## Historical CI evidence — 2026-12-15 (in progress at that update)
 
 - Workspace CI #49282357873 (https://github.com/ARARAT33/AWENET/actions/runs/49282357873), Rust source head 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e: Ubuntu passed formatting, workspace build, 663 core tests, 20 Node tests, 4 product smoke tests, the separate 4-test product-smoke command, Clippy and architecture checks. Windows passed the same gates with 659 core tests, 20 Node tests and 4 product smoke tests. The frontend job passed JavaScript syntax and all 7 UI contract tests.
 - Cross-Platform Product #49286594896 (https://github.com/ARARAT33/AWENET/actions/runs/49286594896), current main head 38fd3ae20ec228d76dfb317d7836a239fb77383e: Linux x64/arm64, Windows x64, macOS Intel/Apple Silicon, and Android APK/AAB build-and-artifact jobs passed. These are package builds, not installation or independent-device acceptance.
