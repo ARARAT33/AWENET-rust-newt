@@ -299,6 +299,65 @@ impl StorageShardAck {
     }
 }
 
+/// Hard ceiling for one replicated storage manifest on the wire. A real
+/// manifest (<=1000 shard hashes + placement plan) is well under this;
+/// anything larger is never a legitimate manifest and must not be buffered
+/// or persisted. Matches the node's on-disk manifest size bound scale.
+pub const MAX_STORAGE_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
+
+/// Replication of one storage manifest (the JSON document `/api/storage/put`
+/// persists) to a peer over `STORAGE_STREAM`, so the receiving node can
+/// recover the object without the origin node. The transport authenticates
+/// `sender`; receivers must check it equals the transport sender, validate
+/// the manifest body, and never overwrite an existing local manifest.
+/// The manifest itself is unsigned: `file_id` is the blake3 hash of the
+/// original data, but shard hashes inside are sender claims until a shard
+/// payload is fetched and hash-verified.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StorageManifestTransfer {
+    pub version: u16,
+    pub sender: [u8; 32],
+    pub file_id: [u8; 32],
+    /// The manifest JSON document, exactly as persisted by the sender.
+    pub manifest_json: String,
+}
+
+impl StorageManifestTransfer {
+    pub fn new(sender: [u8; 32], file_id: [u8; 32], manifest_json: String) -> Self {
+        Self {
+            version: STORAGE_PROTOCOL_VERSION,
+            sender,
+            file_id,
+            manifest_json,
+        }
+    }
+
+    pub fn verify(&self) -> Result<(), String> {
+        if self.version != STORAGE_PROTOCOL_VERSION {
+            return Err("unsupported storage manifest version".into());
+        }
+        if self.manifest_json.is_empty() || self.manifest_json.len() > MAX_STORAGE_MANIFEST_BYTES {
+            return Err("storage manifest size out of range".into());
+        }
+        let manifest: serde_json::Value = serde_json::from_str(&self.manifest_json)
+            .map_err(|_| "storage manifest is not valid JSON".to_string())?;
+        if !manifest.is_object() {
+            return Err("storage manifest is not a JSON object".into());
+        }
+        // The manifest must name the same file the envelope claims; a
+        // mismatch would let one file's metadata be filed under another.
+        let claimed = manifest
+            .get("file_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "storage manifest has no file_id".to_string())?;
+        if !claimed.eq_ignore_ascii_case(&hex::encode(self.file_id)) {
+            return Err("storage manifest file_id does not match envelope".into());
+        }
+        Ok(())
+    }
+}
+
 /// A decoded frame received on the shared stream 200.
 ///
 /// Stream 200 is historically shared by `STORAGE_STREAM` (this module) and
@@ -312,6 +371,7 @@ pub enum Stream200Frame {
     StorageAck(StorageShardAck),
     StorageRequest(StorageShardRequest),
     StorageTransfer(StorageShardTransfer),
+    StorageManifest(StorageManifestTransfer),
 }
 
 /// Payload-aware demultiplexer for the shared stream 200.
@@ -344,6 +404,12 @@ pub fn demux_stream_200(bytes: &[u8]) -> Option<Stream200Frame> {
     if let Ok(transfer) = serde_json::from_slice::<StorageShardTransfer>(bytes) {
         if transfer.verify().is_ok() {
             return Some(Stream200Frame::StorageTransfer(transfer));
+        }
+        return None;
+    }
+    if let Ok(manifest) = serde_json::from_slice::<StorageManifestTransfer>(bytes) {
+        if manifest.verify().is_ok() {
+            return Some(Stream200Frame::StorageManifest(manifest));
         }
         return None;
     }
@@ -490,6 +556,60 @@ mod tests {
 
         assert_eq!(demux_stream_200(b"not a frame"), None);
         assert_eq!(demux_stream_200(b""), None);
+    }
+
+    #[test]
+    fn manifest_transfer_verifies_and_demuxes() {
+        let file_id = [2u8; 32];
+        let manifest = format!(
+            r#"{{"version":1,"file_id":"{}","filename":"a.bin"}}"#,
+            hex::encode(file_id)
+        );
+        let transfer = StorageManifestTransfer::new([1; 32], file_id, manifest);
+        assert!(transfer.verify().is_ok());
+        match demux_stream_200(&serde_json::to_vec(&transfer).unwrap()) {
+            Some(Stream200Frame::StorageManifest(decoded)) => assert_eq!(decoded, transfer),
+            other => panic!("manifest misrouted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn manifest_transfer_rejects_mismatch_oversize_and_garbage() {
+        // Manifest naming a different file than the envelope.
+        let mismatch = StorageManifestTransfer::new(
+            [1; 32],
+            [2; 32],
+            format!(r#"{{"file_id":"{}"}}"#, hex::encode([3u8; 32])),
+        );
+        assert!(mismatch.verify().is_err());
+        assert_eq!(
+            demux_stream_200(&serde_json::to_vec(&mismatch).unwrap()),
+            None
+        );
+        // Oversized body, non-object JSON, and unparseable JSON.
+        let big = StorageManifestTransfer::new(
+            [1; 32],
+            [2; 32],
+            "x".repeat(MAX_STORAGE_MANIFEST_BYTES + 1),
+        );
+        assert!(big.verify().is_err());
+        assert!(
+            StorageManifestTransfer::new([1; 32], [2; 32], "[1,2]".into())
+                .verify()
+                .is_err()
+        );
+        assert!(
+            StorageManifestTransfer::new([1; 32], [2; 32], "nope".into())
+                .verify()
+                .is_err()
+        );
+        let mut wrong_version = StorageManifestTransfer::new(
+            [1; 32],
+            [2; 32],
+            format!(r#"{{"file_id":"{}"}}"#, hex::encode([2u8; 32])),
+        );
+        wrong_version.version = STORAGE_PROTOCOL_VERSION + 1;
+        assert!(wrong_version.verify().is_err());
     }
 
     #[test]

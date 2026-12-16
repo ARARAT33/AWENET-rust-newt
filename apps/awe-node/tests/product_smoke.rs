@@ -3805,3 +3805,216 @@ fn product_runtime_founder_pushes_network_control_over_encrypted_transport() {
     let _ = fs::remove_dir_all(&root);
     result.expect("Founder-to-follower encrypted network-control sync smoke test failed");
 }
+
+fn reserve_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve loopback port");
+    let port = listener.local_addr().expect("reserved address").port();
+    drop(listener);
+    port
+}
+
+/// Remote-only recovery evidence (loopback only; no WAN/NAT claim):
+/// node 1 uploads a file through the real `/api/storage/put` API, which
+/// must place every shard on both peers with validated durable ACKs.
+/// Node 1 is then killed and its local shard objects are wiped (only the
+/// owner manifest and node identity survive, as on a restored device).
+/// After restart and reconnect, `/api/storage/get` can only reconstruct
+/// the file by fetching shards from the remote peers: zero of the file's
+/// shard objects exist locally before the get.
+#[test]
+fn three_node_remote_only_storage_recovery() {
+    let bin = PathBuf::from(env::var_os("CARGO_BIN_EXE_awe-node").expect("binary path"));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "awenet-remote-recovery-{}-{nonce}",
+        std::process::id()
+    ));
+    let dirs = [root.join("n1"), root.join("n2"), root.join("n3")];
+    for dir in &dirs {
+        fs::create_dir_all(dir).expect("create data dir");
+    }
+    let listen_ports = [
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+    ];
+    let ui_ports = [
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+    ];
+    let ui = |index: usize| format!("127.0.0.1:{}", ui_ports[index]);
+
+    let mut children = Vec::new();
+    let mut node_logs = Vec::new();
+    for index in 0..3 {
+        let (child, log) = spawn_node(&bin, &dirs[index], listen_ports[index], ui_ports[index]);
+        children.push(child);
+        node_logs.push(log);
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for index in 0..3 {
+            wait_for_health(&ui(index));
+        }
+        let connect_peers = |children_logs: &[NodeLog]| {
+            for peer in [1usize, 2] {
+                let response = post(
+                    &ui(0),
+                    &format!("/api/connect?address=127.0.0.1%3A{}", listen_ports[peer]),
+                    "{}",
+                );
+                assert!(
+                    response.contains(r#""status":"connecting""#),
+                    "connect node1 -> node{}: {response}",
+                    peer + 1
+                );
+            }
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let status = get(&ui(0), "/api/status");
+                if status.contains(r#""active_connections":2"#) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "node1 did not reach 2 active connections: {status}\n--- node1 log ---\n{}",
+                    node_log_tail(&children_logs[0], 600)
+                );
+                thread::sleep(Duration::from_millis(200));
+            }
+        };
+        connect_peers(&node_logs);
+
+        // Deterministic 4 KiB payload (not a repeated byte, so shard
+        // contents and hashes are all distinct).
+        let payload: Vec<u8> = (0..4096u32)
+            .map(|i| ((i * 31 + i / 7 + 13) % 251) as u8)
+            .collect();
+        let data_hex = payload
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let stored: serde_json::Value = serde_json::from_str(&post(
+            &ui(0),
+            "/api/storage/put",
+            &format!(r#"{{"filename":"recovery.bin","data_hex":"{data_hex}"}}"#),
+        ))
+        .expect("storage put JSON");
+        assert_eq!(stored["status"], "stored", "storage put: {stored}");
+        assert_eq!(stored["shards"], 12, "storage put: {stored}");
+        // With exactly three nodes and three replicas per shard, every
+        // shard is placed on every node: 12 local + 24 remote placements,
+        // each remote one backed by a validated durable ACK.
+        assert_eq!(stored["stored_local"], 12, "storage put: {stored}");
+        assert_eq!(stored["confirmed_remote"], 24, "storage put: {stored}");
+        assert_eq!(stored["unconfirmed_remote"], 0, "storage put: {stored}");
+        let file_id = stored["file_id"]
+            .as_str()
+            .expect("file_id in storage put response")
+            .to_string();
+
+        // The peers really hold the shard objects on disk, under the exact
+        // content hashes recorded in node 1's manifest.
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(
+                dirs[0]
+                    .join("storage")
+                    .join("manifests")
+                    .join(format!("{file_id}.json")),
+            )
+            .expect("read node1 manifest"),
+        )
+        .expect("manifest JSON");
+        let shard_hashes: Vec<String> = manifest["shard_hashes"]
+            .as_array()
+            .expect("manifest shard_hashes")
+            .iter()
+            .map(|h| h.as_str().expect("shard hash string").to_string())
+            .collect();
+        assert_eq!(shard_hashes.len(), 12);
+        let data_shards = manifest["data_shards"].as_u64().expect("data_shards") as usize;
+        for peer in [1usize, 2] {
+            for hash in &shard_hashes {
+                assert!(
+                    dirs[peer].join("storage").join("objects").join(hash).is_file(),
+                    "node{} must durably hold shard {hash}",
+                    peer + 1
+                );
+            }
+        }
+
+        // Kill the source and wipe every local shard object. Only the
+        // manifest (owner metadata) and node identity remain.
+        children[0].kill().expect("kill node1");
+        children[0].wait().expect("wait node1");
+        fs::remove_dir_all(dirs[0].join("storage").join("objects"))
+            .expect("wipe node1 shard objects");
+        for hash in &shard_hashes {
+            assert!(
+                !dirs[0].join("storage").join("objects").join(hash).exists(),
+                "node1 shard {hash} must be gone before recovery"
+            );
+        }
+
+        // Restart node 1 on the same data dir and reconnect to the peers
+        // that hold the shards.
+        let (child, log) = spawn_node(&bin, &dirs[0], listen_ports[0], ui_ports[0]);
+        children[0] = child;
+        node_logs[0] = log;
+        wait_for_health(&ui(0));
+        for hash in &shard_hashes {
+            assert!(
+                !dirs[0].join("storage").join("objects").join(hash).exists(),
+                "restarted node1 must still hold zero shards of the file"
+            );
+        }
+        connect_peers(&node_logs);
+
+        // Reconstruction is only possible from remote shards now.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let recovered = loop {
+            let last = get(&ui(0), &format!("/api/storage/get?file_id={file_id}"));
+            if last.contains(r#""status":"reconstructed""#) {
+                break last.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "remote-only recovery did not reconstruct within 60s; last response: {last}\n\
+                 --- node1 log ---\n{}\n--- node2 log ---\n{}\n--- node3 log ---\n{}",
+                node_log_tail(&node_logs[0], 600),
+                node_log_tail(&node_logs[1], 600),
+                node_log_tail(&node_logs[2], 600),
+            );
+            thread::sleep(Duration::from_millis(500));
+        };
+        let recovered: serde_json::Value =
+            serde_json::from_str(&recovered).expect("storage get JSON");
+        assert_eq!(
+            recovered["data_hex"].as_str().expect("recovered data_hex"),
+            data_hex,
+            "recovered bytes must equal the uploaded payload"
+        );
+        // Evidence the bytes came from peers: at least `data_shards` of
+        // the file's shard objects were fetched and stored locally by
+        // the get, although none existed before it.
+        let fetched = shard_hashes
+            .iter()
+            .filter(|hash| dirs[0].join("storage").join("objects").join(hash).is_file())
+            .count();
+        assert!(
+            fetched >= data_shards,
+            "expected at least {data_shards} shards fetched from peers, found {fetched}"
+        );
+    }));
+
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = fs::remove_dir_all(&root);
+    result.expect("remote-only storage recovery test failed");
+}

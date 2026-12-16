@@ -1,6 +1,6 @@
 const view=document.getElementById("view"),title=document.getElementById("pageTitle"),navs=[...document.querySelectorAll(".nav")];
 const pages={dashboard:["Home","Everything important in one place"],browser:["Browser","Open AWE sites and the web in a separate browser view"],node:["My Node","Your identity, runtime and listening endpoint"],network:["Peers & Connections","Discover and connect to AWEp2P nodes"],federation:["AWENET","Build Nodes, Data Centres and Data Groups"],storage:["Storage","Local and distributed data plane"],messenger:["Messenger","Peer-to-peer messaging"],communities:["Groups & Channels","Real peer communities over AWE transport"],store:["AWEStore","AWE modules and services"],security:["Security","Identity, transport and trust"],diagnostics:["Diagnostics","Health checks and runtime inspection"],settings:["Settings","Application configuration"]};
-let live={status:"starting",node_id:"loading",node_address:"loading",transport:"loading",ui:"connecting",peers:[],node:{},storage:{},security:{},passkeys:{},federation:{},lastUpdated:null};
+let live={status:"starting",node_id:"loading",node_address:"loading",transport:"loading",ui:"connecting",peers:[],node:{},storage:{},security:{},passkeys:{},federation:{},manifests:null,lastUpdated:null};
 
 function apiBase(){
  if(location.protocol==="http:"||location.protocol==="https:")return location.origin;
@@ -86,9 +86,9 @@ async function loadMessenger(){
 }
 async function refresh(){
  const results=await Promise.allSettled([
-  api("/api/status"),api("/api/node"),api("/api/storage"),api("/api/security"),api("/api/federation"),api("/api/security/passkeys")
+  api("/api/status"),api("/api/node"),api("/api/storage"),api("/api/security"),api("/api/federation"),api("/api/security/passkeys"),api("/api/storage/manifests")
  ]);
- const [status,node,storage,security,federation,passkeys]=results.map(x=>x.status==="fulfilled"?x.value:null);
+ const [status,node,storage,security,federation,passkeys,manifests]=results.map(x=>x.status==="fulfilled"?x.value:null);
  if(status||node){
   live={
    ...live,
@@ -97,7 +97,8 @@ async function refresh(){
    storage:storage||live.storage,
    security:security||live.security,
    federation:federation||live.federation,
-   passkeys:passkeys||live.passkeys
+   passkeys:passkeys||live.passkeys,
+   manifests:manifests
   };
   if(!status)live.status=live.status||"online";
   live.lastUpdated=new Date();
@@ -148,6 +149,7 @@ function render(k){
   body='<div class="grid">'+card("Data plane","Active","Storage subsystem")+card("Used",fmt(usedBytes),"Local content-addressed objects")+card("Free",fmt(free),"Available disk space")+card("Policy",String(live.storage.shards||"Adaptive"),"Shards × replicas")+'</div>'+
   panel("Upload file",'<div class="peer-form"><input type="file" id="storageFile"><button class="primary" id="uploadStorage">Upload & Replicate</button></div><div id="storageUploadResult" class="notice" style="margin-top:10px">The node stores, verifies and replicates the selected bytes. The UI never manages shard placement itself.</div>')+
   panel("Download / reconstruct",'<div class="peer-form"><input id="downloadFileId" placeholder="File ID (64 hex characters)"><button class="primary" id="downloadStorage">Reconstruct & Download</button></div><div id="storageDownloadResult" class="notice" style="margin-top:10px">AWEp2P will retrieve missing remote shards when needed and reconstruct the original file.</div>')+
+  panel("Stored objects (node manifests)",renderStorageManifests(live.manifests,live.peers)+'<div id="manifestReplicateResult" class="notice" style="margin-top:10px">Replicating sends one manifest to a known peer over the storage stream. The peer validates it and never overwrites its own copy; until a manifest ACK exists, a send is not proof of storage.</div>')+
   panel("Storage details",'<div class="list"><div class="list-row"><span>Storage root</span><b>'+esc(live.storage.root||used)+'</b></div><div class="list-row"><span>Objects</span><b>'+esc(live.storage.objects||0)+'</b></div><div class="list-row"><span>Healthy replicas</span><b>'+esc(live.storage.healthy_replicas||0)+'</b></div><div class="list-row"><span>Repaired chunks</span><b>'+esc(live.storage.repaired_chunks||0)+'</b></div></div>');
  } else if(k==="messenger"){
   body=panel("Messenger",'<div class="peer-form"><input id="msgRecipient" placeholder="Recipient AWE ID"><input id="msgText" placeholder="Message"><button class="primary" id="sendMsg">Send</button></div><div id="msgState" class="muted" style="margin-top:8px">Messages use authenticated AWE peer transport; delivery appears when the remote node receives the message.</div>')+
@@ -236,6 +238,7 @@ function bind(k){
  const sr=document.getElementById("storeRefresh");if(sr)sr.onclick=()=>render("store");
  const up=document.getElementById("uploadStorage");if(up)up.onclick=async()=>{const file=document.getElementById("storageFile").files[0],box=document.getElementById("storageUploadResult");if(!file)return toast("Choose a file first");if(file.size>64*1024*1024)return toast("Maximum upload size is 64 MB");up.disabled=true;try{const buf=await file.arrayBuffer(),bytes=new Uint8Array(buf);let hex="";for(const b of bytes)hex+=b.toString(16).padStart(2,"0");const r=await api("/api/storage/put",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:file.name,data_hex:hex})});const resultText=summarizeStorageUpload(r);document.getElementById("downloadFileId").value=r.file_id;await refresh();render("storage");const resultBox=document.getElementById("storageUploadResult");if(resultBox)resultBox.textContent=resultText}catch(e){box.textContent="Upload failed: "+e.message}finally{up.disabled=false}};
  const dl=document.getElementById("downloadStorage");if(dl)dl.onclick=async()=>{const id=document.getElementById("downloadFileId").value.trim(),box=document.getElementById("storageDownloadResult");if(!/^[0-9a-fA-F]{64}$/.test(id))return toast("Enter a valid 64-hex file ID");dl.disabled=true;try{const r=await api("/api/storage/get?file_id="+encodeURIComponent(id));const raw=r.data_hex||"";const bytes=new Uint8Array(raw.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(raw.slice(i*2,i*2+2),16);const blob=new Blob([bytes],{type:"application/octet-stream"}),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=r.filename||"awep2p-file";a.click();URL.revokeObjectURL(a.href);box.textContent="Reconstructed and downloaded: "+r.filename+" · "+r.size+" bytes"}catch(e){box.textContent="Download failed: "+e.message}finally{dl.disabled=false}};
+ document.querySelectorAll(".replicate-manifest").forEach(btn=>{btn.onclick=async()=>{const fid=btn.dataset.fileId,sel=document.querySelector('.manifest-peer[data-file-id="'+fid+'"]'),box=document.getElementById("manifestReplicateResult");if(!sel||!sel.value)return toast("Choose a known peer first");btn.disabled=true;try{const r=await api("/api/storage/manifests/replicate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({recipient:sel.value,file_id:fid})});if(box)box.textContent=summarizeManifestReplication(r)}catch(e){if(box)box.textContent="Manifest replication failed: "+e.message}finally{btn.disabled=false}}});
  const hb=document.getElementById("healthBtn");if(hb)hb.onclick=async()=>{const box=document.getElementById("healthResult");try{const x=await api("/api/health");box.innerHTML='<span class="status"><i></i>Health check passed</span><div class="detail" style="margin-top:8px">'+esc(JSON.stringify(x))+'</div>'}catch(e){box.textContent="Health check failed: "+e.message}};
   const gen=async(kind,payload)=>{try{const r=await api("/api/federation/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind,...payload})});if(r.status!=="generated")throw new Error(r.error||"generation failed");const blob=new Blob([r.content],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=r.filename;a.click();URL.revokeObjectURL(a.href);toast("Generated "+r.filename)}catch(e){toast("Generation failed: "+e.message)}};
   const gn=document.getElementById("genNode");if(gn)gn.onclick=()=>gen("awenode",{name:document.getElementById("fedNodeName").value.trim()||"AWE Data Centre",endpoint:document.getElementById("fedEndpoint").value.trim()||live.node_address,bootstrap:document.getElementById("fedBootstrap").value.split(",").map(x=>x.trim()).filter(Boolean),data_centre_id:document.getElementById("fedNodeDcId")?.value.trim()||live.federation?.data_centre_id||""});
@@ -275,6 +278,34 @@ async function loadStore(){
    try{const r=await api("/api/store/install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({package_hash:btn.dataset.hash,granted_permissions:perms})});if(r.status!=="installed")throw new Error(r.error||"installation failed");toast("Installed "+r.app.id);await loadStore()}catch(e){toast("Install failed: "+e.message)}finally{btn.disabled=false}
   });
  }catch(e){box.innerHTML='<div class="empty">AWEStore unavailable: '+esc(e.message)+'</div>'}
+}
+function summarizeManifestReplication(result) {
+  if(!result||result.status!=="sent")
+    return "Manifest replication was not sent: "+((result&&result.error)||"unexpected node response")+".";
+  const rtt=typeof result.rtt_ms==="number"?" (transport RTT "+result.rtt_ms+" ms)":"";
+  return "Manifest sent to peer "+(result.recipient||"unknown")+rtt+
+    ". Delivery is NOT confirmed: there is no manifest ACK yet, so this does not prove the peer stored it.";
+}
+function renderStorageManifests(data, peers) {
+  const escHtml=x=>String(x??"").replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[c]));
+  if(!data||data.status!=="ok"||!Array.isArray(data.manifests))
+    return '<div class="empty">Stored-object list unavailable: the node did not return manifest data (not connected or endpoint error). Nothing is shown rather than invented.</div>';
+  let out="";
+  if(data.invalid>0)out+='<div class="notice">'+escHtml(data.invalid)+' persisted manifest(s) were invalid and are not listed as stored objects.</div>';
+  if(data.truncated)out+='<div class="notice">List truncated at the node export limit of '+escHtml(data.limit)+'; more manifests exist locally.</div>';
+  if(!data.manifests.length)return out+'<div class="empty">No stored objects yet: this node has no persisted storage manifests.</div>';
+  return out+'<div class="list">'+data.manifests.map(m=>{
+    const name=m.filename?escHtml(m.filename):"(unnamed)";
+    const size=typeof m.original_size==="number"?m.original_size+" bytes":"size unknown";
+    const shards=typeof m.shards==="number"?m.shards+" shards":"shards unknown";
+    const conf=typeof m.placements_confirmed==="number"?m.placements_confirmed+" confirmed placements":"placements unknown";
+    const known=(Array.isArray(peers)?peers:[]).filter(p=>p&&/^[0-9a-fA-F]{64}$/.test(p.awe_id||""));
+    const fid=/^[0-9a-fA-F]{64}$/.test(m.file_id||"")?m.file_id:"";
+    const action=!fid?'<span>replication unavailable: invalid file ID</span>'
+      :!known.length?'<span>replication unavailable: no known peers</span>'
+      :'<span><select class="manifest-peer" data-file-id="'+escHtml(fid)+'">'+known.map(p=>'<option value="'+escHtml(p.awe_id)+'">'+escHtml(p.id||p.awe_id)+'</option>').join("")+'</select> <button class="secondary replicate-manifest" data-file-id="'+escHtml(fid)+'">Replicate manifest</button></span>';
+    return '<div class="list-row"><span>'+name+'</span><b>'+escHtml(m.file_id)+'</b><span>'+escHtml(size)+' · '+escHtml(shards)+' · '+escHtml(conf)+'</span>'+action+'</div>';
+  }).join("")+'</div>';
 }
 function summarizeStorageUpload(result) {
   const failures = Array.isArray(result && result.failures) ? result.failures : [];

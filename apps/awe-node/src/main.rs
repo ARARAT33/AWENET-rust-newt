@@ -2,7 +2,8 @@ mod economy_api;
 mod native_ui;
 use anyhow::{Context, Result};
 use awep2p_core::data_plane::{
-    StorageShardAck, StorageShardRequest, StorageShardTransfer, STORAGE_STREAM,
+    StorageManifestTransfer, StorageShardAck, StorageShardRequest, StorageShardTransfer,
+    STORAGE_STREAM,
 };
 use awep2p_core::diagnostics::{NodeDiagnostics, NodeMetrics};
 use awep2p_core::federation::{
@@ -58,7 +59,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -3917,6 +3918,25 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 |account| site_api_unpublish(&domain, &host, &node.identity, account),
             )
         },
+        "/api/identity/announcement" if method == "GET" => {
+            // 33ID peer-identity announcement v1: self-signed,
+            // expiring, always local-unapproved (key possession only,
+            // never approval or account authentication).
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match awep2p_core::peer_identity::build_announcement(
+                &node.identity,
+                &["storage", "messenger"],
+                now,
+                3600,
+            ) {
+                Ok(announcement) => ("200 OK", "application/json; charset=utf-8", announcement.to_string()),
+                Err(error) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":error}).to_string()),
+            }
+        },
         "/api/node" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
             "id": format_uid(node.identity.public.awe_id.as_bytes()),
             "descriptor": node.node_descriptor(),
@@ -4870,10 +4890,15 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 .and_then(|path| path.split('?').nth(1))
                 .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("file_id=")))
                 .unwrap_or("");
-            let manifest_path = PathBuf::from(data_dir_for_api())
-                .join("storage").join("manifests")
-                .join(format!("{file_id_hex}.json"));
-            match fs::read(&manifest_path) {
+            // file_id comes from the query string and must never reach the
+            // filesystem unchecked: only a 64-char hex ID names a manifest.
+            match storage_manifest_path(
+                &PathBuf::from(data_dir_for_api()).join("storage").join("manifests"),
+                file_id_hex,
+            ) {
+                None => ("400 Bad Request", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"file_id must be 64 hex characters"}).to_string()),
+                Some(manifest_path) => match fs::read(&manifest_path) {
                 Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
                     Ok(manifest) => {
                         // Older manifests may not carry an explicit shard count.
@@ -5048,6 +5073,70 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 },
                 Err(_) => ("404 Not Found","application/json; charset=utf-8",
                     serde_json::json!({"status":"not_found","file_id":file_id_hex}).to_string())
+                },
+            }
+        },
+        "/api/storage/manifests" if method == "GET" => {
+            // Real export of locally persisted storage manifests (bounded,
+            // honest empty/invalid/truncated reporting; no fabricated data).
+            let dir = PathBuf::from(data_dir_for_api()).join("storage").join("manifests");
+            ("200 OK", "application/json; charset=utf-8",
+                storage_manifest_export(&dir).to_string())
+        },
+        "/api/storage/manifests/replicate" if method == "POST" => {
+            // Push one locally persisted manifest to a known peer over the
+            // real storage stream. The peer validates/sanitizes and never
+            // overwrites its own copy. There is no manifest ACK yet, so a
+            // successful send is reported as "sent" (transport accepted),
+            // never as confirmed stored on the peer.
+            let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+            let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            let recipient = parsed.get("recipient").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let file_id_hex = parsed.get("file_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let recipient_id = hex::decode(recipient)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b).ok());
+            let manifest_dir = PathBuf::from(data_dir_for_api()).join("storage").join("manifests");
+            match (recipient_id, storage_manifest_path(&manifest_dir, file_id_hex)) {
+                (Some(peer_id), Some(manifest_path)) => {
+                    let known = node.peers().await.iter().any(|p| p.awe_id == peer_id);
+                    if !known {
+                        ("404 Not Found", "application/json; charset=utf-8",
+                            serde_json::json!({"status":"error","error":"recipient is not a known peer"}).to_string())
+                    } else {
+                        match fs::read_to_string(&manifest_path) {
+                            Err(_) => ("404 Not Found", "application/json; charset=utf-8",
+                                serde_json::json!({"status":"not_found","file_id":file_id_hex}).to_string()),
+                            Ok(manifest_json) => {
+                                let file_id = <[u8; 32]>::try_from(
+                                    hex::decode(file_id_hex).unwrap_or_default(),
+                                )
+                                .unwrap_or([0; 32]);
+                                let transfer = StorageManifestTransfer::new(
+                                    *node.identity.public.awe_id.as_bytes(),
+                                    file_id,
+                                    manifest_json,
+                                );
+                                match transfer.verify() {
+                                    Err(error) => ("422 Unprocessable Entity", "application/json; charset=utf-8",
+                                        serde_json::json!({"status":"error","error":error}).to_string()),
+                                    Ok(()) => match serde_json::to_vec(&transfer) {
+                                        Ok(bytes) => match node.send_to_peer(&peer_id, STORAGE_STREAM, bytes).await {
+                                            Ok(rtt) => ("200 OK", "application/json; charset=utf-8",
+                                                serde_json::json!({"status":"sent","confirmed":false,"file_id":file_id_hex.to_ascii_lowercase(),"recipient":recipient.to_ascii_lowercase(),"rtt_ms":rtt.as_millis()}).to_string()),
+                                            Err(error) => ("502 Bad Gateway", "application/json; charset=utf-8",
+                                                serde_json::json!({"status":"error","error":error.to_string()}).to_string()),
+                                        },
+                                        Err(error) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                                            serde_json::json!({"status":"error","error":error.to_string()}).to_string()),
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => ("400 Bad Request", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"recipient (64 hex) and file_id (64 hex) are required"}).to_string()),
             }
         },
         "/api/storage/health" => {
@@ -5163,6 +5252,285 @@ fn data_dir_for_api() -> String {
     } else {
         PathBuf::from(".awep2p").display().to_string()
     }
+}
+
+
+/// A storage file_id is exactly 32 bytes hex-encoded. Anything else
+/// (path separators, `..`, wrong length) must never name a manifest file.
+fn valid_storage_file_id(file_id: &str) -> bool {
+    file_id.len() == 64 && file_id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn storage_manifest_path(manifest_dir: &Path, file_id: &str) -> Option<PathBuf> {
+    valid_storage_file_id(file_id)
+        .then(|| manifest_dir.join(format!("{}.json", file_id.to_ascii_lowercase())))
+}
+
+const STORAGE_MANIFEST_EXPORT_LIMIT: usize = 256;
+const STORAGE_MANIFEST_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Bounded export of the manifests actually persisted under `manifest_dir`.
+/// Only `<64-hex>.json` regular files are considered; unreadable, oversized,
+/// unparseable, or file_id-mismatched entries are counted in `invalid` and
+/// never presented as stored objects. A missing directory is an honest
+/// empty export, not an error and not invented data.
+fn storage_manifest_export(manifest_dir: &Path) -> serde_json::Value {
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(entries) = fs::read_dir(manifest_dir) {
+        for entry in entries.flatten() {
+            let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_file {
+                if let Some(stem) = name.strip_suffix(".json") {
+                    if valid_storage_file_id(stem) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    let truncated = names.len() > STORAGE_MANIFEST_EXPORT_LIMIT;
+    names.truncate(STORAGE_MANIFEST_EXPORT_LIMIT);
+    let mut manifests = Vec::new();
+    let mut invalid = 0usize;
+    for name in &names {
+        let stem = name.strip_suffix(".json").unwrap_or(name).to_ascii_lowercase();
+        let parsed = fs::metadata(manifest_dir.join(name))
+            .ok()
+            .filter(|meta| meta.len() <= STORAGE_MANIFEST_MAX_BYTES)
+            .and_then(|_| fs::read(manifest_dir.join(name)).ok())
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|m| {
+                m.get("file_id")
+                    .and_then(|v| v.as_str())
+                    .map(|id| id.eq_ignore_ascii_case(&stem))
+                    .unwrap_or(true)
+            });
+        match parsed {
+            Some(m) => manifests.push(serde_json::json!({
+                "file_id": stem,
+                "filename": m.get("filename").and_then(|v| v.as_str()),
+                "original_size": m.get("original_size").and_then(|v| v.as_u64()),
+                "shards": m.get("shards").and_then(|v| v.as_u64()),
+                "data_shards": m.get("data_shards").and_then(|v| v.as_u64()),
+                "parity_shards": m.get("parity_shards").and_then(|v| v.as_u64()),
+                "stored_local": m.get("stored_local").and_then(|v| v.as_u64()),
+                "confirmed_remote": m.get("confirmed_remote").and_then(|v| v.as_u64()),
+                "unconfirmed_remote": m.get("unconfirmed_remote").and_then(|v| v.as_u64()),
+                "placements_confirmed": m.get("placements_confirmed")
+                    .and_then(|v| v.as_array()).map(|a| a.len()),
+            })),
+            None => invalid += 1,
+        }
+    }
+    serde_json::json!({
+        "status": "ok",
+        "manifests": manifests,
+        "count": manifests.len(),
+        "invalid": invalid,
+        "truncated": truncated,
+        "limit": STORAGE_MANIFEST_EXPORT_LIMIT,
+    })
+}
+
+/// Outcome of importing one replicated storage manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManifestImport {
+    Stored,
+    /// A manifest for this file already exists locally; it is never
+    /// overwritten by a peer copy (first writer wins, local or remote).
+    AlreadyPresent,
+    /// Local manifest store is at its bound; refusing new peer manifests
+    /// keeps a flooding peer from filling the disk.
+    StoreFull,
+}
+
+const STORAGE_MANIFEST_STORE_LIMIT: usize = 1024;
+
+fn valid_manifest_node_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Validate a peer-supplied storage manifest and rebuild it from known
+/// fields only. Anything malformed or out of bounds is rejected whole —
+/// a partially trusted manifest would misdirect recovery. The sender's
+/// `placements_confirmed` is its own ACK evidence, not ours, so it is kept
+/// only as `placements_confirmed_reported` (never counted by health
+/// accounting); provenance (`replicated_from`) is recorded instead.
+fn sanitize_replicated_manifest(
+    manifest: &serde_json::Value,
+    file_id_hex: &str,
+    sender_hex: &str,
+) -> Result<serde_json::Value, String> {
+    let get_u64 = |key: &str| manifest.get(key).and_then(|v| v.as_u64());
+    if get_u64("version") != Some(1) {
+        return Err("manifest version must be 1".into());
+    }
+    match manifest.get("file_id").and_then(|v| v.as_str()) {
+        Some(id) if id.eq_ignore_ascii_case(file_id_hex) => {}
+        _ => return Err("manifest file_id does not match envelope".into()),
+    }
+    let filename = manifest
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .filter(|name| {
+            !name.is_empty()
+                && name.chars().count() <= 255
+                && !name
+                    .chars()
+                    .any(|c| c.is_control() || c == '/' || c == '\\')
+        })
+        .ok_or("manifest filename is missing or invalid")?;
+    let original_size = get_u64("original_size").ok_or("manifest original_size missing")?;
+    let shards = get_u64("shards").ok_or("manifest shards missing")?;
+    let data_shards = get_u64("data_shards").ok_or("manifest data_shards missing")?;
+    let parity_shards = get_u64("parity_shards").ok_or("manifest parity_shards missing")?;
+    if !(12..=1000).contains(&shards)
+        || data_shards == 0
+        || data_shards.checked_add(parity_shards) != Some(shards)
+    {
+        return Err("manifest shard counts are inconsistent".into());
+    }
+    let replicas = get_u64("replicas").unwrap_or(3);
+    if replicas == 0 || replicas > 16 {
+        return Err("manifest replicas out of range".into());
+    }
+    let shard_hashes = manifest
+        .get("shard_hashes")
+        .and_then(|v| v.as_array())
+        .ok_or("manifest shard_hashes missing")?;
+    if shard_hashes.len() as u64 != shards
+        || !shard_hashes
+            .iter()
+            .all(|h| h.as_str().map(valid_storage_file_id).unwrap_or(false))
+    {
+        return Err("manifest shard_hashes must be one 64-hex hash per shard".into());
+    }
+    // Placement plan: at most one entry per shard, bounded node names.
+    let sanitize_plan = |key: &str| -> Result<Option<serde_json::Value>, String> {
+        let Some(plan) = manifest.get(key) else {
+            return Ok(None);
+        };
+        let entries = plan
+            .as_array()
+            .ok_or_else(|| format!("manifest {key} is not an array"))?;
+        if entries.len() as u64 > shards {
+            return Err(format!("manifest {key} has more entries than shards"));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let shard_index = entry
+                .get("shard_index")
+                .and_then(|v| v.as_u64())
+                .filter(|index| *index < shards)
+                .ok_or_else(|| format!("manifest {key} shard_index out of range"))?;
+            if !seen.insert(shard_index) {
+                return Err(format!("manifest {key} repeats a shard"));
+            }
+            let nodes = entry
+                .get("nodes")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| format!("manifest {key} nodes missing"))?;
+            if nodes.len() > 16
+                || !nodes
+                    .iter()
+                    .all(|n| n.as_str().map(valid_manifest_node_name).unwrap_or(false))
+            {
+                return Err(format!("manifest {key} node names invalid"));
+            }
+            out.push(serde_json::json!({"shard_index": shard_index, "nodes": nodes}));
+        }
+        Ok(Some(serde_json::Value::Array(out)))
+    };
+    let placements = sanitize_plan("placements")?;
+    let placements_planned = sanitize_plan("placements_planned")?;
+    if placements.is_none() && placements_planned.is_none() {
+        return Err("manifest has no placement plan".into());
+    }
+    // Sender-reported confirmations: bounded, kept for display only.
+    let mut reported = Vec::new();
+    if let Some(entries) = manifest.get("placements_confirmed") {
+        let entries = entries
+            .as_array()
+            .ok_or("manifest placements_confirmed is not an array")?;
+        if entries.len() as u64 > shards.saturating_mul(16) {
+            return Err("manifest placements_confirmed too large".into());
+        }
+        for entry in entries {
+            let shard = entry
+                .get("shard")
+                .and_then(|v| v.as_u64())
+                .filter(|index| *index < shards)
+                .ok_or("manifest placements_confirmed shard out of range")?;
+            let node = entry
+                .get("node")
+                .and_then(|v| v.as_str())
+                .filter(|name| valid_manifest_node_name(name))
+                .ok_or("manifest placements_confirmed node invalid")?;
+            reported.push(serde_json::json!({"shard": shard, "node": node}));
+        }
+    }
+    let mut clean = serde_json::json!({
+        "version": 1,
+        "file_id": file_id_hex.to_ascii_lowercase(),
+        "filename": filename,
+        "original_size": original_size,
+        "shards": shards,
+        "data_shards": data_shards,
+        "parity_shards": parity_shards,
+        "replicas": replicas,
+        "shard_hashes": shard_hashes,
+        "placements_confirmed": [],
+        "placements_confirmed_reported": reported,
+        "replicated_from": sender_hex,
+    });
+    if let Some(plan) = placements {
+        clean["placements"] = plan;
+    }
+    if let Some(plan) = placements_planned {
+        clean["placements_planned"] = plan;
+    }
+    Ok(clean)
+}
+
+/// Persist one replicated manifest under `manifest_dir`. Never overwrites
+/// an existing manifest and refuses new files once the store bound is hit.
+fn import_replicated_manifest(
+    manifest_dir: &Path,
+    transfer: &StorageManifestTransfer,
+) -> Result<ManifestImport, String> {
+    transfer.verify()?;
+    let file_id_hex = hex::encode(transfer.file_id);
+    let Some(path) = storage_manifest_path(manifest_dir, &file_id_hex) else {
+        return Err("invalid file_id".into());
+    };
+    if path.exists() {
+        return Ok(ManifestImport::AlreadyPresent);
+    }
+    let existing = fs::read_dir(manifest_dir)
+        .map(|entries| entries.flatten().count())
+        .unwrap_or(0);
+    if existing >= STORAGE_MANIFEST_STORE_LIMIT {
+        return Ok(ManifestImport::StoreFull);
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_str(&transfer.manifest_json).map_err(|e| e.to_string())?;
+    let clean =
+        sanitize_replicated_manifest(&manifest, &file_id_hex, &hex::encode(transfer.sender))?;
+    fs::create_dir_all(manifest_dir).map_err(|e| e.to_string())?;
+    // Re-check after creating the directory: a manifest written meanwhile
+    // (local put or another import) still wins over this peer copy.
+    if path.exists() {
+        return Ok(ManifestImport::AlreadyPresent);
+    }
+    atomic_write_json_pretty(&path, &clean).map_err(|e| e.to_string())?;
+    Ok(ManifestImport::Stored)
 }
 
 /// Honest status for `/api/storage/put`: "stored" only when nothing failed
@@ -7429,6 +7797,24 @@ async fn run_product() -> Result<()> {
                 if stream != STORAGE_STREAM {
                     continue;
                 }
+                if let Ok(manifest_transfer) =
+                    serde_json::from_slice::<StorageManifestTransfer>(&payload)
+                {
+                    // Manifest replication: only from the transport-
+                    // authenticated sender, fully validated and sanitized
+                    // before persisting, never overwriting a local copy.
+                    // No ACK is sent yet, so the sender must report this as
+                    // transport-sent, not confirmed stored.
+                    if manifest_transfer.sender == sender
+                        && runtime_policy.allows_stream(STORAGE_STREAM)
+                    {
+                        let dir = PathBuf::from(data_dir_for_api())
+                            .join("storage")
+                            .join("manifests");
+                        let _ = import_replicated_manifest(&dir, &manifest_transfer);
+                    }
+                    continue;
+                }
                 if let Ok(ack) = serde_json::from_slice::<StorageShardAck>(&payload) {
                     if ack.verify().is_ok() {
                         // The transport-authenticated sender is carried with the ACK
@@ -8846,6 +9232,218 @@ mod site_cleanup_pending_tests {
 
         let _ = std::fs::remove_dir_all(root);
     }
+    #[test]
+    fn storage_manifest_path_rejects_traversal_and_bad_ids() {
+        let dir = std::path::Path::new("/data/storage/manifests");
+        let good = "a".repeat(64);
+        assert_eq!(
+            super::storage_manifest_path(dir, &good),
+            Some(dir.join(format!("{good}.json")))
+        );
+        // Uppercase hex normalizes to the lowercase name put writes.
+        assert_eq!(
+            super::storage_manifest_path(dir, &"AB".repeat(32)),
+            Some(dir.join(format!("{}.json", "ab".repeat(32))))
+        );
+        for bad in [
+            "../secret",
+            "..%2f..%2fsecret",
+            "a/b",
+            "",
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"g".repeat(64),
+            &format!("{}.json", "a".repeat(64)),
+        ] {
+            assert_eq!(super::storage_manifest_path(dir, bad), None, "{bad}");
+        }
+    }
+
+    fn replicated_manifest_json(file_id: &[u8; 32]) -> String {
+        let hashes: Vec<String> = (0..12).map(|i| format!("{:064x}", i + 1)).collect();
+        let placements: Vec<serde_json::Value> = (0..12)
+            .map(|i| {
+                serde_json::json!({"shard_index": i, "nodes": ["uid-awe-msg-00000001-00000002"]})
+            })
+            .collect();
+        serde_json::json!({
+            "version": 1,
+            "file_id": hex::encode(file_id),
+            "filename": "a.bin",
+            "original_size": 1024,
+            "shards": 12,
+            "data_shards": 8,
+            "parity_shards": 4,
+            "replicas": 3,
+            "shard_hashes": hashes,
+            "placements": placements,
+            "placements_confirmed": [{"shard": 0, "node": "uid-awe-msg-00000001-00000002"}],
+            "injected_field": {"nested": "must be stripped"},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn replicated_manifest_import_is_validated_sanitized_and_never_overwrites() {
+        use super::{import_replicated_manifest, ManifestImport, StorageManifestTransfer};
+        let dir =
+            std::env::temp_dir().join(format!("awenet-manifest-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file_id = [7u8; 32];
+        let transfer =
+            StorageManifestTransfer::new([9; 32], file_id, replicated_manifest_json(&file_id));
+        assert_eq!(
+            import_replicated_manifest(&dir, &transfer).unwrap(),
+            ManifestImport::Stored
+        );
+        let stored: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(format!("{}.json", hex::encode(file_id)))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["filename"], "a.bin");
+        assert_eq!(stored["replicated_from"], hex::encode([9u8; 32]));
+        // Sender's ACK evidence is reported-only, never local confirmation.
+        assert_eq!(stored["placements_confirmed"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            stored["placements_confirmed_reported"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(stored.get("injected_field").is_none());
+
+        // Second import (even with different content) never overwrites.
+        let mut other: serde_json::Value =
+            serde_json::from_str(&replicated_manifest_json(&file_id)).unwrap();
+        other["filename"] = serde_json::json!("evil.bin");
+        let transfer2 = StorageManifestTransfer::new([8; 32], file_id, other.to_string());
+        assert_eq!(
+            import_replicated_manifest(&dir, &transfer2).unwrap(),
+            ManifestImport::AlreadyPresent
+        );
+        let stored: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(format!("{}.json", hex::encode(file_id)))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["filename"], "a.bin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replicated_manifest_import_rejects_malformed_manifests() {
+        use super::{import_replicated_manifest, StorageManifestTransfer};
+        let dir =
+            std::env::temp_dir().join(format!("awenet-manifest-import-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file_id = [7u8; 32];
+        let base: serde_json::Value =
+            serde_json::from_str(&replicated_manifest_json(&file_id)).unwrap();
+        let cases: Vec<serde_json::Value> = vec![
+            // Shard counts inconsistent.
+            {
+                let mut m = base.clone();
+                m["data_shards"] = serde_json::json!(9);
+                m
+            },
+            // Wrong number of shard hashes.
+            {
+                let mut m = base.clone();
+                m["shard_hashes"] = serde_json::json!(["a".repeat(64)]);
+                m
+            },
+            // Non-hex shard hash.
+            {
+                let mut m = base.clone();
+                m["shard_hashes"][0] = serde_json::json!("z".repeat(64));
+                m
+            },
+            // Path-like filename.
+            {
+                let mut m = base.clone();
+                m["filename"] = serde_json::json!("../evil");
+                m
+            },
+            // No placement plan at all.
+            {
+                let mut m = base.clone();
+                m.as_object_mut().unwrap().remove("placements");
+                m
+            },
+            // Placement for a shard that does not exist.
+            {
+                let mut m = base.clone();
+                m["placements"][0]["shard_index"] = serde_json::json!(12);
+                m
+            },
+            // Wrong manifest version.
+            {
+                let mut m = base.clone();
+                m["version"] = serde_json::json!(2);
+                m
+            },
+        ];
+        for (index, manifest) in cases.into_iter().enumerate() {
+            let transfer = StorageManifestTransfer::new([9; 32], file_id, manifest.to_string());
+            assert!(
+                import_replicated_manifest(&dir, &transfer).is_err(),
+                "case {index} must be rejected"
+            );
+            assert!(
+                !dir.join(format!("{}.json", hex::encode(file_id))).exists(),
+                "case {index} must not persist anything"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_manifest_export_is_real_bounded_and_honest() {
+        use serde_json::json;
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!(
+            "awenet-manifest-export-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        // Missing directory: honest empty export.
+        let empty = super::storage_manifest_export(&dir);
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["invalid"], 0);
+        assert_eq!(empty["truncated"], false);
+
+        fs::create_dir_all(&dir).unwrap();
+        let id_a = "a".repeat(64);
+        let id_b = "b".repeat(64);
+        let id_c = "c".repeat(64);
+        fs::write(
+            dir.join(format!("{id_a}.json")),
+            json!({"file_id": id_a, "filename": "a.bin", "original_size": 10,
+                   "shards": 12, "confirmed_remote": 3,
+                   "placements_confirmed": [{"shard": 0}]})
+            .to_string(),
+        )
+        .unwrap();
+        // Unparseable and file_id-mismatched entries count as invalid.
+        fs::write(dir.join(format!("{id_b}.json")), "not json").unwrap();
+        fs::write(
+            dir.join(format!("{id_c}.json")),
+            json!({"file_id": id_a}).to_string(),
+        )
+        .unwrap();
+        // Non-manifest names are ignored entirely.
+        fs::write(dir.join("notes.txt"), "x").unwrap();
+        fs::write(dir.join("short.json"), "{}").unwrap();
+
+        let export = super::storage_manifest_export(&dir);
+        assert_eq!(export["count"], 1);
+        assert_eq!(export["invalid"], 2);
+        assert_eq!(export["manifests"][0]["file_id"], id_a);
+        assert_eq!(export["manifests"][0]["filename"], "a.bin");
+        assert_eq!(export["manifests"][0]["placements_confirmed"], 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
 
 #[cfg(test)]
@@ -9511,6 +10109,7 @@ mod pending_bounds_tests {
         assert!(body.contains("exceeds_owner_cap"));
         assert!(body.contains("ram_mb"));
     }
+
 
     #[test]
     fn random_object_id_is_prefixed_hex_or_none() {
