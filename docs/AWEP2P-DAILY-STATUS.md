@@ -17,12 +17,25 @@
 - Security Audit [#49729091114](https://github.com/ARARAT33/AWENET/actions/runs/49729091114) failed on `curve25519-dalek 4.1.3` / RUSTSEC-2026-0620 and a stale Cargo.lock detected by `cargo test --locked --workspace`. Candidate artifact [16968080777](https://github.com/ARARAT33/AWENET/actions/runs/49729091114/artifacts/16968080777) is not a verified fix.
 - No local Rust build/test was run: the execution container has no cargo/rustc and direct GitHub DNS resolution failed. No Rust test pass is claimed for a80b923.
 
+## Local branch update — 2026-12-16 (not pushed, not compiled)
+
+- Branch `feat/storage-pending-bounds-20261216`, stacked on `cf4d478` (which fixed blocker 2 below: durable ACKs are now rejected for Download requests). Neither commit is compiled or tested locally: this container has no cargo/rustc. CI must verify; no test pass is claimed.
+- Blocker 1 addressed in code: `PendingStorageTracker::record_transfer` one-use-correlates an inbound shard transfer to a waiting Download request (expected peer, file/shard/hash, deadline; Upload/Repair rejected). The dispatcher now delivers a correlated transfer to `PendingShards` for the waiting download/repair-source consumer instead of storing it as an inbound upload and ACKing it. Unmatched frames keep the previous inbound-upload behavior.
+- Blocker 3 addressed in code: `PendingAcks` is bounded at 4096 and `PendingShards` at 256, first-response-wins, new frames dropped when full (waiting entries are never evicted). The consumer-side one-use tracker validation is unchanged.
+- Root `33id.json` added per the 33ID project-manifest schema: 33ID identity compatibility is honestly `not-implemented`, score is `null` / grade `Not graded`, and capabilities distinguish implemented vs simulated (`core/src/simulator.rs` is simulation only, not a real network) vs planned vs missing.
+- Still open: remote-only three-node reconstruction proof, `/api/storage/push` timestamp request ID, confirmed/unknown placement counts, Security Audit red (RUSTSEC-2026-0620, stale Cargo.lock), rustfmt/CI verification of `cf4d478` and this branch.
+
+### Cycle 2 local branch — 2026-12-16 (not pushed, not compiled)
+
+- Branch `feat/storage-push-csprng-id-20261216`, stacked on `57db13b`. Blocker 4 addressed in code: `/api/storage/push` now issues its request ID through `PendingStorageTracker::open` (OS CSPRNG via the existing `rand_core` dependency, bound to recipient peer/file/shard/payload hash, one-use, fail-closed with HTTP 503 when the tracker refuses) instead of the predictable, same-second-colliding `blake3(file_id:shard_index:now_unix())` derivation. The success response additively includes `request_id`; other fields and behavior are unchanged. Two unit tests added (identical pushes get distinct non-timestamp IDs; durable ACK correlates one-use). Not compiled or run locally — no cargo/rustc in this container; CI must verify. No test pass is claimed.
+- Still open: remote-only three-node reconstruction proof, confirmed/unknown placement counts (blocker 5), Security Audit red, rustfmt/CI verification of the stacked local branches, and pushing (GitHub contents-write currently returns 403).
+
 ## Current storage blockers
 
-1. The receive dispatcher never populates `PendingShards`. Incoming transfers are stored as inbound objects and ACKed rather than delivered to the waiting download/repair request.
-2. `PendingStorageTracker::record_ack` does not restrict ACKs to Upload/Repair operations. Repair-source requests currently use the Download operation.
-3. `PendingAcks` is unbounded and retains arbitrary ACK IDs before tracker validation; `PendingShards` also needs an explicit bound and one-use correlation.
-4. `/api/storage/push` still uses a timestamp-derived BLAKE3 request ID.
+1. The receive dispatcher never populates `PendingShards`. Incoming transfers are stored as inbound objects and ACKed rather than delivered to the waiting download/repair request. *(Addressed in code on the local branch above; uncompiled, runtime proof still open.)*
+2. `PendingStorageTracker::record_ack` does not restrict ACKs to Upload/Repair operations. Repair-source requests currently use the Download operation. *(Fixed in `cf4d478`; uncompiled.)*
+3. `PendingAcks` is unbounded and retains arbitrary ACK IDs before tracker validation; `PendingShards` also needs an explicit bound and one-use correlation. *(Addressed in code on the local branch above; uncompiled.)*
+4. `/api/storage/push` still uses a timestamp-derived BLAKE3 request ID. *(Addressed in code on `feat/storage-push-csprng-id-20261216`; uncompiled.)*
 5. Upload counts transport sends as `sent_remote`, persists planned placements, ignores manifest-write errors and can return `stored` when only ACK warnings exist.
 6. The desktop storage helper/tests still say ACKs are “not peer-bound”; that wording is stale for upload/repair ACKs, but the backend still needs explicit confirmed/unknown placement counts.
 7. Remote-only three-node reconstruction after source loss is not demonstrated.
@@ -62,7 +75,7 @@
 
 1. Remote download and repair-source responses are still not correlated: the dispatcher never inserts a matching `StorageShardTransfer` into `PendingShards`; it stores the frame as an inbound upload instead.
 2. `PendingStorageTracker::record_ack` does not restrict ACKs to Upload/Repair operations. The pending-ACK map is unbounded and retains unknown ACK IDs before tracker validation.
-3. `/api/storage/push` still uses a timestamp-derived request ID; upload/download/repair request paths use the CSPRNG tracker.
+3. `/api/storage/push` timestamp-derived request ID. *(Addressed in code on the cycle-2 local branch; uncompiled, CI proof still open.)*
 4. Upload manifests still record planned placements, not distinct peer-bound durable ACKs. The API counts transport sends as `sent_remote`, ignores manifest write errors, and can report `stored` when only ACK warnings exist.
 5. The desktop storage helper and tests retain stale “not peer-bound” wording even though the upload/repair ACK path now captures and validates the authenticated sender. Backend confirmed/unknown placement counts are not yet exposed.
 6. Security Audit remains red: `curve25519-dalek 4.1.3` is reported under RUSTSEC-2026-0620, and `cargo test --locked --workspace` cannot update the committed lockfile. The candidate lockfile artifact is not a verified fix.
@@ -126,3 +139,50 @@ the acceptance evidence above is actually passing.
 - Architecture integrity and frontend syntax/UI contract jobs passed in #49729091106. Cross-Platform Product [#49729091074](https://github.com/ARARAT33/AWENET/actions/runs/49729091074) passed Linux x64/ARM64, Windows x64, macOS Intel/Apple Silicon and Android APK/AAB build jobs. Release publication was skipped.
 - Security Audit [#49729091114](https://github.com/ARARAT33/AWENET/actions/runs/49729091114) failed on RUSTSEC-2026-0620 (`curve25519-dalek 4.1.3`) and a stale Cargo.lock detected by `cargo test --locked --workspace`. Candidate lockfile artifact: [16968080777](https://github.com/ARARAT33/AWENET/actions/runs/49729091114/artifacts/16968080777); not committed or treated as a fix.
 - No Rust source change was made in this run: this execution environment has no cargo/rustc and cannot resolve GitHub DNS, while the current source head has not passed rustfmt. Do not infer Rust test success from the six package-build jobs.
+
+## 2026-12-16 — audit hardening batch (local branch feat/audit-hardening-batch-20261216, uncompiled)
+
+Deep audit (TODO/FIXME/placeholder grep: no markers in core/apps; timestamp-ID
+grep found group/channel/message IDs) and fixes, each its own local commit.
+cargo/rustc absent locally: NO compile/test pass is claimed; CI must verify.
+
+- f228dac CSPRNG group/channel/message IDs (core/src/random_id.rs), fail-closed
+  on entropy failure; old blake3(owner:title:now_unix) IDs were predictable and
+  collided within one second. 3 tests added.
+- a332112 Fail-closed user-controlled resource-sharing limits
+  (core/src/resource_limits.rs): sharing disabled by default, per-dimension
+  caps, report clamping. Not yet wired into task admission API. 5 tests added.
+- 49478bc Full-jitter reconnect backoff in peer supervisor. 1 test added.
+- b3c8584 Scheduler saturating ticks, bounded jobs (256) and name length.
+  2 tests added.
+- 7442e33 + e35dacb Admission eviction fix: PeerAdmission/IpAdmission evicted
+  the most-throttled bucket, letting a flood reset it to full; now only idle
+  buckets evict, otherwise newcomers fail closed. Refill-aware idle check.
+  2 tests added, 1 existing test updated to fail-closed semantics.
+- f2cba81 CRITICAL vault fix: LocalVault::open derived the decryption key
+  from the stored PHC hash, so the vault file alone decrypted itself without
+  the password. Now recomputes Argon2(password, salt); stored hash ignored;
+  existing vault files remain readable. 1 regression test added.
+
+Deferred audit findings: AweSecret integrity signature covers the secret key
+string (file contains the secret by design; authenticate() does verify
+key/public consistency); call/message signing digests include timestamps as
+content binding, not as IDs; ~69 unwrap() in awe-node main.rs need triage
+after CI gives a compile baseline; resource limits need API wiring;
+three-node remote-only reconstruction still not demonstrated; simulator
+remains simulation only, not a real decentralized network.
+
+## Maximum-mode batch 2 (2026-12-16, local, uncompiled, push 403-blocked)
+- e748d25 Owner resource limits wired: GET/POST /api/resources/limits
+  (persisted, invalid rejected, corrupt file fails closed to disabled),
+  POST /api/resources/admit task-admission decision. 2 tests added.
+- f852f15 Unwrap triage: all 69 unwrap() in awe-node main.rs are in test
+  code; the 3 non-test expect() panic paths removed — entropy failure in
+  group/channel/message creation is now 503, replica/assembler invariants
+  fail closed with errors. 1 test added.
+- core/tests/multinode.rs: real three-node in-process integration test
+  (real identities, TCP loopback listeners, authenticated transport,
+  chain bootstrap A-B-C, payload + sender-identity assertions, stream
+  isolation). Not the simulator; no WAN/NAT claim. Not yet executed:
+  no local cargo; CI must run it. Three-node remote-only storage
+  reconstruction remains not demonstrated.
