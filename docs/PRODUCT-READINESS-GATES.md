@@ -25,7 +25,7 @@ Check an item only when code and repeatable evidence demonstrate it.
 - [ ] Upload sends actual shards to remote authenticated peers.
 - [ ] Shards are acknowledged only after integrity verification and durable write.
 - [ ] A `StorageShardAck` is accepted only from the expected authenticated peer and is bound to a random one-use request ID, file ID, shard index and content hash.
-- [ ] The bounded core pending-storage tracker is wired into upload/download/repair with operation-specific ACK/transfer handling, authenticated sender binding, bounded response memory and runtime integration tests; the tracker source alone is not sufficient.
+- [ ] The bounded tracker is fully integrated: upload/repair ACKs are currently peer-bound and CSPRNG IDs are used for upload/download/repair request creation, but operation-specific ACK guards, one-use transfer-response correlation, bounded pending maps, `/api/storage/push` CSPRNG IDs and runtime tests remain incomplete.
 - [x] Core stream-200 payload demultiplexer routes storage ACK/request/transfer frames separately from consensus; unit tests cover all three storage frame types, a consensus vote, and unknown/empty payloads. Verified by Linux and Windows Workspace CI on 706ff9d1ab7c92cc7e36aa1c710ef69d5d3da85e.
 - [ ] Runtime dispatcher integration test proves those frames reach the correct handler with the consensus runtime both enabled and disabled; the helper unit tests alone do not prove the complete receive-loop behavior.
 - [ ] A remote StorageShardTransfer response matching a pending download/repair request is routed into a one-use response tracker bound to the authenticated sender, request ID, file ID, shard index and expected hash; unsolicited uploads remain a separate path.
@@ -85,3 +85,12 @@ A checked box requires a linked test, CI run, or reproducible operator procedure
 - The three-process three_node_product_smoke passed, but its storage upload/download happens on node 1 before node 1 is stopped and restarted. It does not prove remote-only recovery after source loss.
 
 - Pending-storage tracker source commit f42b6ad was not Rust-validated because the initial CI stopped at rustfmt. Formatting correction commit 343f1eb passed Rust Format Check #49528432530. Workspace CI #49528432552 had Ubuntu format/build and architecture/frontend jobs passed, but Rust tests and Windows build were still in progress; Security Audit #49528433507 and Cross-Platform Product #49528432567 were also in progress. Do not count tracker unit tests as passed until the run completes.
+
+## Latest CI evidence — 2026-12-16 (main head a80b923)
+
+- Workspace CI [#49729091106](https://github.com/ARARAT33/AWENET/actions/runs/49729091106) failed at `cargo fmt --all -- --check` on both Ubuntu and Windows. The reported diff is limited to formatting `record_durable_ack` as a multiline call and removing one extra blank line at end of `apps/awe-node/src/main.rs`. Build, tests, product smoke and Clippy were skipped; no Rust test result exists for a80b923.
+- Rust Format Check [#49729091127](https://github.com/ARARAT33/AWENET/actions/runs/49729091127) failed on the same diff.
+- Architecture integrity and frontend syntax/UI contract jobs passed in Workspace CI. Cross-Platform Product [#49729091074](https://github.com/ARARAT33/AWENET/actions/runs/49729091074) passed six package-build jobs: Linux x64/ARM64, Windows x64, macOS Intel/Apple Silicon and Android APK/AAB. The release-publish job was skipped; builds are not installation or multi-node proof.
+- Security Audit [#49729091114](https://github.com/ARARAT33/AWENET/actions/runs/49729091114) failed on `curve25519-dalek 4.1.3` / RUSTSEC-2026-0620 and because `cargo test --locked --workspace` found the committed lockfile stale. CI uploaded candidate artifact [16968080777](https://github.com/ARARAT33/AWENET/actions/runs/49729091114/artifacts/16968080777); it has not been reviewed or committed.
+- Source inspection shows both workspace crypto dependencies `ed25519-dalek 2.x` and `x25519-dalek 2.x` resolve to `curve25519-dalek 4.1.3`. The advisory's patched line is 5.1.0+, so dependency/API compatibility must be reviewed rather than attempting a lockfile-only change.
+- Remote-only three-node storage recovery remains unproven. The current three-process smoke performs upload/download through node 1 before restarting node 1.

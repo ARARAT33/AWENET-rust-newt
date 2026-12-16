@@ -39,12 +39,15 @@ The new tracker is source-present. Ubuntu `cargo check --workspace --all-targets
 
 ## Current release blockers
 
-1. The pending-shard map used by /api/storage/get and repair is never populated by the receive dispatcher; incoming StorageShardTransfer messages are stored as unsolicited uploads instead of satisfying a pending remote response.
-2. ACK tracking discards the authenticated sender. Request IDs are deterministic hashes with second-resolution inputs, not random one-use CSPRNG values.
-3. Upload metadata records planned placements and transport-send counts, not confirmed distinct durable peers. Manifest directory/write errors are ignored and writes are not atomic.
-4. Messenger's runtime API still carries plaintext user message content inside hop-encrypted transport and has no recipient durable ACK.
-5. Tauri sidecar lifecycle, Android JNI linkage, Windows/Linux service supervision and AWEOS OS-provider integration remain incomplete.
-6. The security audit and locked Cargo reproducibility gate remain red.
+1. Remote download and repair-source responses are still not correlated: the dispatcher never inserts a matching `StorageShardTransfer` into `PendingShards`; it stores the frame as an inbound upload instead.
+2. `PendingStorageTracker::record_ack` does not restrict ACKs to Upload/Repair operations. The pending-ACK map is unbounded and retains unknown ACK IDs before tracker validation.
+3. `/api/storage/push` still uses a timestamp-derived request ID; upload/download/repair request paths use the CSPRNG tracker.
+4. Upload manifests still record planned placements, not distinct peer-bound durable ACKs. The API counts transport sends as `sent_remote`, ignores manifest write errors, and can report `stored` when only ACK warnings exist.
+5. The desktop storage helper and tests retain stale “not peer-bound” wording even though the upload/repair ACK path now captures and validates the authenticated sender. Backend confirmed/unknown placement counts are not yet exposed.
+6. Security Audit remains red: `curve25519-dalek 4.1.3` is reported under RUSTSEC-2026-0620, and `cargo test --locked --workspace` cannot update the committed lockfile. The candidate lockfile artifact is not a verified fix.
+7. Messenger user content is still plaintext inside hop-encrypted transport; recipient end-to-end encryption and durable application ACKs are not wired into the runtime.
+8. Tauri sidecar lifecycle, Android JNI linkage, Windows/Linux service supervision and AWEOS provider integration remain incomplete.
+9. Economy snapshots and ledger persistence in `economy_api.rs` still use direct `std::fs::write`; they need atomic, crash-safe persistence and restart/corruption tests.
 
 ## Historical architecture consolidation
 
@@ -94,3 +97,11 @@ The following remain release gates rather than claims of completion:
 The project is not marked production-ready merely because the source tree has
 all architectural modules. The release percentage must move to 100 only after
 the acceptance evidence above is actually passing.
+
+## Run 58 update — 2026-12-16
+
+- Main head at audit: [a80b923](https://github.com/ARARAT33/AWENET/commit/a80b92365d4dd62875f27a7f9bbbb42b738cd17c). The pending-storage tracker is now partially wired into upload/download-request/repair request creation and upload/repair ACK validation.
+- Rust Format Check [#49729091127](https://github.com/ARARAT33/AWENET/actions/runs/49729091127) failed on a rustfmt line-wrap in `record_durable_ack` and an extra trailing blank line. Workspace CI [#49729091106](https://github.com/ARARAT33/AWENET/actions/runs/49729091106) failed at the formatting step on Ubuntu and Windows; workspace build, unit/integration tests, product smoke and Clippy were skipped.
+- Architecture integrity and frontend syntax/UI contract jobs passed in #49729091106. Cross-Platform Product [#49729091074](https://github.com/ARARAT33/AWENET/actions/runs/49729091074) passed Linux x64/ARM64, Windows x64, macOS Intel/Apple Silicon and Android APK/AAB build jobs. Release publication was skipped.
+- Security Audit [#49729091114](https://github.com/ARARAT33/AWENET/actions/runs/49729091114) failed on RUSTSEC-2026-0620 (`curve25519-dalek 4.1.3`) and a stale Cargo.lock detected by `cargo test --locked --workspace`. Candidate lockfile artifact: [16968080777](https://github.com/ARARAT33/AWENET/actions/runs/49729091114/artifacts/16968080777); not committed or treated as a fix.
+- No Rust source change was made in this run: this execution environment has no cargo/rustc and cannot resolve GitHub DNS, while the current source head has not passed rustfmt. Do not infer Rust test success from the six package-build jobs.

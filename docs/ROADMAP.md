@@ -8,7 +8,7 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Done — maintained in CI |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — stream-200 dispatch is CI-validated; a bounded CSPRNG/peer-bound pending-storage core tracker with 12 tests is now source-present but not yet wired into awe-node. Runtime upload/download/repair still use deterministic IDs, unbound ACK maps and an unpopulated transfer-response map; planned placements and ignored manifest-write errors remain blockers |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — stream-200 dispatch is CI-validated. Commit a80b923 partially wires the bounded CSPRNG/peer-bound ACK tracker into upload/download-request/repair, but the current head failed rustfmt so workspace tests were skipped. Remote transfer responses still never populate PendingShards; ACK operation guards and bounded pending maps are missing; /api/storage/push still uses deterministic IDs; manifests still record planned placements and ignore write errors; API status can report stored with only ACK warnings. Remote-only recovery is unproven |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
 | 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — UI flows exist, but `/api/messenger/send` still sends plaintext message JSON inside node-to-node transport encryption; core `MessageEnvelope` E2E encryption and recipient durable ACK are not wired into that route; independent-device calls remain unverified |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
@@ -18,7 +18,9 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 
 ## Next up
 
-- Wire the new bounded core pending-storage tracker into upload/download/repair: add transfer-response correlation and operation guards, bind ACKs to the authenticated peer, replace timestamp-derived IDs, persist only confirmed placements atomically, and prove remote-only recovery after source loss
+- Fix the exact rustfmt diff on a80b923, then complete tracker semantics: add Download/Repair transfer correlation, reject ACKs for non-Upload/Repair operations, bound pending ACK/transfer maps, and remove the remaining deterministic /api/storage/push request ID
+- Correct the upload contract: count only distinct peer-bound durable ACKs, persist only confirmed placements via save_manifest, fail closed on manifest errors, and never return stored when required ACKs are unknown
+- Add a three-node acceptance test that stops the source before remote-only reconstruction; then update the desktop wording/tests to reflect the explicit confirmed/unknown counts
 - Wire measured peer RTT/jitter/loss into the Node transport, /api/status, and bilingual Network UI; distinguish discovered peers, active connections and transport ACKs
 - Federation UX tour with two live nodes and recorded evidence
 - ONECOIN consensus run on three independent nodes with published transcripts
