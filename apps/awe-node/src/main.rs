@@ -137,6 +137,61 @@ fn prune_expired_pending<V>(
     before - pending.len()
 }
 
+/// Correlation state for one-to-one messenger delivery acknowledgements.
+/// The sender registers the message ID before the transport send and the
+/// receive dispatcher stores an ACK only when its claimed sender matches the
+/// transport-authenticated peer, so a "delivered" state is always bound to a
+/// real, authenticated recipient acknowledgement and never to a send result.
+type PendingMessengerAcks = Arc<Mutex<BTreeMap<[u8; 16], (u64, String)>>>;
+
+/// Hard bound for the messenger ACK correlation map. ACK frames are tiny,
+/// so the same 4096 ceiling as the storage ACK map applies; pruning plus
+/// one-use consumption keeps a flooding peer from occupying capacity.
+const MAX_PENDING_MESSENGER_ACKS: usize = 4096;
+
+/// Validate and correlate an inbound one-to-one messenger delivery ACK.
+/// Returns true only when the frame carries the ACK kind, a well-formed
+/// 32-hex message ID, a claimed sender equal to the transport-authenticated
+/// peer, and the bounded map still has capacity for this one-use entry.
+/// Duplicate and replayed ACKs are rejected because the entry stays until
+/// the waiting sender consumes it.
+fn accept_messenger_ack(
+    pending: &mut BTreeMap<[u8; 16], (u64, String)>,
+    message: &serde_json::Value,
+    transport_sender_uid: &str,
+    now_unix: u64,
+) -> bool {
+    if message.get("kind").and_then(|v| v.as_str()) != Some("awe.messenger.ack.v1") {
+        return false;
+    }
+    let id = message.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let claimed_sender = message.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+    let Ok(id_bytes) = hex::decode(id) else {
+        return false;
+    };
+    let Ok(id_bytes) = <[u8; 16]>::try_from(id_bytes) else {
+        return false;
+    };
+    if claimed_sender != transport_sender_uid {
+        return false;
+    }
+    prune_expired_pending(pending, now_unix, PENDING_RESPONSE_TTL_SECS);
+    insert_pending_bounded(
+        pending,
+        id_bytes,
+        (now_unix, claimed_sender.to_string()),
+        MAX_PENDING_MESSENGER_ACKS,
+    )
+}
+
+/// One-use consumption of a correlated messenger ACK by the waiting sender.
+fn take_messenger_ack(
+    pending: &mut BTreeMap<[u8; 16], (u64, String)>,
+    message_id: &[u8; 16],
+) -> bool {
+    pending.remove(message_id).is_some()
+}
+
 /// Hard bounds for state a remote peer can grow through stream 100
 /// (messenger / groups / channels). Every list below was previously an
 /// unbounded `push`, so any authenticated peer could grow node memory
@@ -4471,6 +4526,56 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                 "timestamp": timestamp,
                                 "rtt_ms": rtt.as_millis()
                             });
+                            // Register the correlation entry before the
+                            // transport send result is reported, then wait
+                            // for the recipient's authenticated ACK. The
+                            // state is "delivered" only after that ACK;
+                            // otherwise it stays an honest "sent".
+                            let mut ack_id = [0u8; 16];
+                            if let Ok(decoded) = hex::decode(&message_id) {
+                                if let Ok(bytes) = <[u8; 16]>::try_from(decoded) {
+                                    ack_id = bytes;
+                                }
+                            }
+                            if let Ok(mut pending) = api_messenger_acks.lock() {
+                                prune_expired_pending(
+                                    &mut pending,
+                                    now_unix(),
+                                    PENDING_RESPONSE_TTL_SECS,
+                                );
+                                insert_pending_bounded(
+                                    &mut pending,
+                                    ack_id,
+                                    (now_unix(), format_uid(&recipient_id)),
+                                    MAX_PENDING_MESSENGER_ACKS,
+                                );
+                            }
+                            let ack_deadline =
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                            let mut acknowledged = false;
+                            while tokio::time::Instant::now() < ack_deadline {
+                                if let Ok(mut pending) = api_messenger_acks.lock() {
+                                    if take_messenger_ack(&mut pending, &ack_id) {
+                                        acknowledged = true;
+                                        break;
+                                    }
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                            }
+                            let item = serde_json::json!({
+                                "id": message_id,
+                                "sender": format_uid(node.identity.public.awe_id.as_bytes()),
+                                "recipient": format_uid(&recipient_id),
+                                "text": text,
+                                "state": if acknowledged { "delivered" } else { "sent" },
+                                "delivery": if acknowledged {
+                                    "acknowledged"
+                                } else {
+                                    "unacknowledged"
+                                },
+                                "timestamp": timestamp,
+                                "rtt_ms": rtt.as_millis()
+                            });
                             if let Ok(mut log) = messenger.lock() {
                                 log.push(item.clone());
                             }
@@ -6612,6 +6717,7 @@ async fn run_product() -> Result<()> {
     });
     let pending_acks: PendingAcks = Arc::new(Mutex::new(BTreeMap::new()));
     let pending_shards: PendingShards = Arc::new(Mutex::new(BTreeMap::new()));
+    let messenger_acks: PendingMessengerAcks = Arc::new(Mutex::new(BTreeMap::new()));
     let storage_tracker: PendingStorageTrackerState =
         Arc::new(Mutex::new(PendingStorageTracker::new()));
     let federation_path = data_dir.join("awenet.json");
@@ -6938,6 +7044,7 @@ async fn run_product() -> Result<()> {
     let dispatcher_messenger = messenger.clone();
     let dispatcher_acks = pending_acks.clone();
     let dispatcher_shards = pending_shards.clone();
+    let dispatcher_messenger_acks = messenger_acks.clone();
     let dispatcher_tracker = storage_tracker.clone();
     let dispatcher_policy = policy_state.clone();
     let dispatcher_community = community.clone();
@@ -7709,6 +7816,23 @@ async fn run_product() -> Result<()> {
                             }
                             continue;
                         }
+                        if message.get("kind").and_then(|v| v.as_str())
+                            == Some("awe.messenger.ack.v1")
+                        {
+                            // Correlate a one-to-one delivery ACK only when
+                            // the claimed sender matches the transport-
+                            // authenticated peer; bounded, one-use, and
+                            // pruned by TTL like the storage response maps.
+                            if let Ok(mut pending) = dispatcher_messenger_acks.lock() {
+                                accept_messenger_ack(
+                                    &mut pending,
+                                    &message,
+                                    &format_uid(&sender),
+                                    now_unix(),
+                                );
+                            }
+                            continue;
+                        }
                         if message.get("kind").and_then(|v| v.as_str()) == Some("awe.messenger.v1")
                         {
                             let id = message.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -7787,6 +7911,28 @@ async fn run_product() -> Result<()> {
                                                 MAX_MESSENGER_LOG_ENTRIES,
                                             );
                                         }
+                                    }
+                                    // Acknowledge the delivery to the
+                                    // transport-authenticated sender so its
+                                    // API can move the message from "sent"
+                                    // to a real "delivered" state.
+                                    let ack = serde_json::json!({
+                                        "kind": "awe.messenger.ack.v1",
+                                        "id": id,
+                                        "sender": format_uid(
+                                            dispatcher_node.identity.public.awe_id.as_bytes(),
+                                        ),
+                                        "recipient": format_uid(&sender),
+                                        "timestamp": now_unix()
+                                    });
+                                    if let Ok(ack_bytes) = serde_json::to_vec(&ack) {
+                                        let ack_node = dispatcher_node.clone();
+                                        let ack_target = sender;
+                                        tokio::spawn(async move {
+                                            let _ = ack_node
+                                                .send_to_peer(&ack_target, 100, ack_bytes)
+                                                .await;
+                                        });
                                     }
                                 }
                             }
@@ -8004,6 +8150,7 @@ async fn run_product() -> Result<()> {
             let api_storage = storage.clone();
             let api_pending_acks = pending_acks.clone();
             let api_pending_shards = pending_shards.clone();
+            let api_messenger_acks = messenger_acks.clone();
             let api_storage_tracker = storage_tracker.clone();
             let api_federation_path = federation_path.clone();
             let api_policy = policy_state.clone();
@@ -9444,6 +9591,126 @@ mod site_cleanup_pending_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+}
+
+#[cfg(test)]
+mod messenger_ack_tests {
+    use super::{
+        accept_messenger_ack, prune_expired_pending, take_messenger_ack,
+        MAX_PENDING_MESSENGER_ACKS, PENDING_RESPONSE_TTL_SECS,
+    };
+    use std::collections::BTreeMap;
+
+    const SENDER_UID: &str = "uid-awe-msg-11223344-55667788";
+    const OTHER_UID: &str = "uid-awe-msg-88776655-44332211";
+
+    fn ack_json(id: &str, sender: &str) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "awe.messenger.ack.v1",
+            "id": id,
+            "sender": sender,
+            "recipient": OTHER_UID,
+            "timestamp": 1u64
+        })
+    }
+
+    #[test]
+    fn messenger_ack_is_sender_bound_and_one_use() {
+        let mut pending = BTreeMap::new();
+        let id = hex::encode([9u8; 16]);
+        assert!(accept_messenger_ack(
+            &mut pending,
+            &ack_json(&id, SENDER_UID),
+            SENDER_UID,
+            100
+        ));
+        // A claimed sender that does not match the transport-authenticated
+        // peer must never correlate, even for a known message ID.
+        assert!(!accept_messenger_ack(
+            &mut pending,
+            &ack_json(&id, SENDER_UID),
+            OTHER_UID,
+            100
+        ));
+        assert!(take_messenger_ack(&mut pending, &[9u8; 16]));
+        // One-use: a replayed ACK for a consumed entry is rejected.
+        assert!(!accept_messenger_ack(
+            &mut pending,
+            &ack_json(&id, SENDER_UID),
+            SENDER_UID,
+            100
+        ));
+        assert!(!take_messenger_ack(&mut pending, &[9u8; 16]));
+    }
+
+    #[test]
+    fn messenger_ack_rejects_malformed_frames() {
+        let mut pending = BTreeMap::new();
+        let wrong_kind = serde_json::json!({
+            "kind": "awe.messenger.v1",
+            "id": hex::encode([1u8; 16]),
+            "sender": SENDER_UID
+        });
+        assert!(!accept_messenger_ack(
+            &mut pending,
+            &wrong_kind,
+            SENDER_UID,
+            100
+        ));
+        let short_id = ack_json("abcd", SENDER_UID);
+        assert!(!accept_messenger_ack(
+            &mut pending,
+            &short_id,
+            SENDER_UID,
+            100
+        ));
+        let non_hex_id = ack_json(&"z".repeat(32), SENDER_UID);
+        assert!(!accept_messenger_ack(
+            &mut pending,
+            &non_hex_id,
+            SENDER_UID,
+            100
+        ));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn messenger_ack_map_is_bounded() {
+        let mut pending = BTreeMap::new();
+        for i in 0..=MAX_PENDING_MESSENGER_ACKS {
+            let mut id_bytes = [0u8; 16];
+            id_bytes[0] = (i % 256) as u8;
+            id_bytes[1] = ((i / 256) % 256) as u8;
+            id_bytes[2] = 1;
+            let ack = ack_json(&hex::encode(id_bytes), SENDER_UID);
+            assert_eq!(
+                accept_messenger_ack(&mut pending, &ack, SENDER_UID, 100),
+                i < MAX_PENDING_MESSENGER_ACKS
+            );
+        }
+        assert_eq!(pending.len(), MAX_PENDING_MESSENGER_ACKS);
+    }
+
+    #[test]
+    fn expired_messenger_acks_are_pruned_before_correlation() {
+        let mut pending = BTreeMap::new();
+        let id = hex::encode([5u8; 16]);
+        assert!(accept_messenger_ack(
+            &mut pending,
+            &ack_json(&id, SENDER_UID),
+            SENDER_UID,
+            100
+        ));
+        // A much later ACK prunes the expired entry instead of leaking it.
+        assert!(accept_messenger_ack(
+            &mut pending,
+            &ack_json(&hex::encode([6u8; 16]), SENDER_UID),
+            SENDER_UID,
+            100 + PENDING_RESPONSE_TTL_SECS + 1
+        ));
+        assert!(!take_messenger_ack(&mut pending, &[5u8; 16]));
+        assert!(take_messenger_ack(&mut pending, &[6u8; 16]));
+    }
 }
 
 #[cfg(test)]
