@@ -13,21 +13,24 @@ const esc=x=>String(x??"").replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const coins=n=>(Number(n)||0).toLocaleString(undefined,{maximumFractionDigits:6})+" ONECOIN";
 const kinds=["digital","service","physical"];
 let browse={q:"",kind:"",category:""};
+let netBrowse={q:"",kind:"",category:""};
 
 function render(){
 view.innerHTML="<div class=\"eco-hero\"><div><div class=\"eyebrow\">ONECOIN MARKET</div><h1>"+T("mkt_hero_title")+"</h1><p>"+T("mkt_hero_sub")+"</p></div><div class=\"eco-orb\">◍</div></div>"+
-"<div class=\"eco-tabs\"><button class=\"eco-tab active\" data-tab=\"browse\">"+T("mkt_tab_browse")+"</button><button class=\"eco-tab\" data-tab=\"sell\">"+T("mkt_tab_sell")+"</button><button class=\"eco-tab\" data-tab=\"orders\">"+T("mkt_tab_orders")+"</button></div>"+
+"<div class=\"eco-tabs\"><button class=\"eco-tab active\" data-tab=\"browse\">"+T("mkt_tab_browse")+"</button><button class=\"eco-tab\" data-tab=\"sell\">"+T("mkt_tab_sell")+"</button><button class=\"eco-tab\" data-tab=\"orders\">"+T("mkt_tab_orders")+"</button><button class=\"eco-tab\" data-tab=\"network\">"+T("mkt_tab_network")+"</button></div>"+
 "<section id=\"mkt-browse\" class=\"eco-panel\"><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("mkt_catalog")+"</h2></div><div class=\"eco-filter\"><input id=\"mktQ\" placeholder=\""+T("mkt_search_ph")+"\"><select id=\"mktKind\"><option value=\"\">"+T("mkt_all_kinds")+"</option>"+kinds.map(k=>"<option value=\""+k+"\">"+T("kind_"+k)+"</option>").join("")+"</select><input id=\"mktCategory\" placeholder=\""+T("mkt_category_ph")+"\"><button class=\"primary\" id=\"mktApply\">"+T("mkt_search")+"</button></div><div id=\"mktProducts\" class=\"product-grid\"><div class=\"empty\">"+T("mkt_loading_catalog")+"</div></div></div></section>"+
 "<section id=\"mkt-sell\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("mkt_seller_title")+"</h2></div><div id=\"mktSellerStats\" class=\"eco-stat-grid\"></div><div class=\"eco-form-grid\"><input id=\"mktTitle\" placeholder=\""+T("mkt_title_ph")+"\"><select id=\"mktKindSel\">"+kinds.map(k=>"<option value=\""+k+"\">"+T("kind_"+k)+"</option>").join("")+"</select><input id=\"mktCategoryIn\" placeholder=\""+T("mkt_category_opt")+"\"><input id=\"mktPrice\" type=\"text\" placeholder=\""+T("mkt_price_ph")+"\"><input id=\"mktStock\" type=\"number\" min=\"1\" placeholder=\""+T("mkt_stock_ph")+"\"></div><textarea id=\"mktDescription\" rows=\"3\" placeholder=\""+T("mkt_desc_ph")+"\"></textarea><button class=\"primary\" id=\"mktList\">"+T("mkt_list")+"</button><div id=\"mktListState\" class=\"notice\"></div><div id=\"mktMyProducts\" class=\"task-list\"></div></div></section>"+
-"<section id=\"mkt-orders\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("mkt_tab_orders")+"</h2></div><div class=\"notice\">"+T("mkt_orders_notice")+"</div><div id=\"mktOrders\" class=\"task-list\"><div class=\"empty\">"+T("mkt_loading_orders")+"</div></div></div></section>";
-bindTabs();loadProducts();loadSeller();loadOrders();
+"<section id=\"mkt-orders\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("mkt_tab_orders")+"</h2></div><div class=\"notice\">"+T("mkt_orders_notice")+"</div><div id=\"mktOrders\" class=\"task-list\"><div class=\"empty\">"+T("mkt_loading_orders")+"</div></div></div></section>"+
+"<section id=\"mkt-network\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("mkt_network_title")+"</h2></div><div class=\"notice\">"+T("mkt_network_notice")+"</div><div class=\"eco-filter\"><input id=\"mktNetQ\" placeholder=\""+T("mkt_search_ph")+"\"><select id=\"mktNetKind\"><option value=\"\">"+T("mkt_all_kinds")+"</option>"+kinds.map(k=>"<option value=\""+k+"\">"+T("kind_"+k)+"</option>").join("")+"</select><input id=\"mktNetCategory\" placeholder=\""+T("mkt_category_ph")+"\"><button class=\"primary\" id=\"mktNetApply\">"+T("mkt_search")+"</button></div><div id=\"mktNetwork\" class=\"product-grid\"><div class=\"empty\">"+T("mkt_loading_network")+"</div></div></div></section>";
+bindTabs();loadProducts();loadSeller();loadOrders();loadNetwork();
 document.getElementById("mktApply").onclick=()=>{browse.q=document.getElementById("mktQ").value.trim();browse.kind=document.getElementById("mktKind").value;browse.category=document.getElementById("mktCategory").value.trim();loadProducts();};
+document.getElementById("mktNetApply").onclick=()=>{netBrowse.q=document.getElementById("mktNetQ").value.trim();netBrowse.kind=document.getElementById("mktNetKind").value;netBrowse.category=document.getElementById("mktNetCategory").value.trim();loadNetwork();};
 document.getElementById("mktList").onclick=async()=>{const s=document.getElementById("mktListState");const body={title:document.getElementById("mktTitle").value.trim(),kind:document.getElementById("mktKindSel").value,category:document.getElementById("mktCategoryIn").value.trim(),description:document.getElementById("mktDescription").value.trim()};const priceRaw=document.getElementById("mktPrice").value.trim();if(!priceRaw){s.textContent=T("mkt_price_required");return}body.price_coins=priceRaw;const stock=document.getElementById("mktStock").value;if(stock!=="")body.stock=Number(stock);try{const r=await post("/api/storefront/products",body);s.textContent=T("mkt_listed",{id:r.product_id});loadSeller()}catch(e){s.textContent=T("mkt_list_fail",{message:e.message})}};
 }
 
 function bindTabs(){
 document.querySelectorAll(".eco-tab").forEach(b=>b.onclick=()=>{document.querySelectorAll(".eco-tab").forEach(x=>x.classList.remove("active"));b.classList.add("active");document.querySelectorAll(".eco-panel").forEach(x=>x.hidden=true);document.getElementById("mkt-"+b.dataset.tab).hidden=false;});
-document.querySelectorAll(".eco-tab").forEach(b=>{if(b.dataset.tab==="sell")b.addEventListener("click",loadSeller);if(b.dataset.tab==="orders")b.addEventListener("click",loadOrders);});
+document.querySelectorAll(".eco-tab").forEach(b=>{if(b.dataset.tab==="sell")b.addEventListener("click",loadSeller);if(b.dataset.tab==="orders")b.addEventListener("click",loadOrders);if(b.dataset.tab==="network")b.addEventListener("click",loadNetwork);});
 }
 
 async function loadProducts(){
@@ -42,6 +45,30 @@ const d=await get("/api/storefront/products"+(q.toString()?"?"+q.toString():""))
 box.innerHTML=(d.products||[]).length?(d.products||[]).map(p=>"<div class=\"product-card\"><div class=\"task-head\"><b>"+esc(p.title)+"</b><span class=\"badge\">"+T("kind_"+p.kind)+"</span></div><p>"+esc(p.description||"")+"</p><div class=\"task-meta\"><span>"+esc(p.category||T("mkt_general"))+"</span><span>"+coins(p.price&&p.price.coins)+"</span><span>"+(p.stock==null?T("mkt_unlimited"):(p.stock>0?T("mkt_left",{count:p.stock}):T("mkt_sold_out")))+"</span><span>"+T("mkt_sold",{count:p.sold_units||0})+"</span></div><div class=\"eco-actions\"><input class=\"mkt-units\" data-id=\""+p.id+"\" type=\"number\" min=\"1\" value=\"1\"><button class=\"primary mkt-buy\" data-id=\""+p.id+"\">"+T("mkt_buy")+"</button></div></div>").join(""):"<div class=\"empty\">"+T("mkt_empty_products")+"</div>";
 box.querySelectorAll(".mkt-buy").forEach(b=>b.onclick=async()=>{const id=b.dataset.id;const units=Number(box.querySelector(".mkt-units[data-id=\""+id+"\"]").value)||1;try{const r=await post("/api/storefront/orders",{product_id:Number(id),units});alert(T("mkt_order_ok",{id:r.order_id,amount:coins(r.amount&&r.amount.coins)}));loadOrders()}catch(e){alert(T("mkt_buy_fail",{message:e.message}))}});
 }catch(e){box.innerHTML="<div class=\"empty\">"+T("mkt_catalog_unavailable",{message:esc(e.message)})+"</div>";}
+}
+
+// Pure renderer for GET /api/storefront/network. Listings are discovery
+// data announced by seller nodes: there is deliberately no buy button,
+// because a listing is not an order route and cross-node order execution
+// is not implemented (the endpoint's own notice says the same).
+function renderNetworkHtml(d){
+if(!d||!Array.isArray(d.listings))return "<div class=\"empty\">"+T("mkt_network_unavailable",{message:""})+"</div>";
+const head="<div class=\"notice\">"+T("mkt_network_count",{count:d.listings.length})+"</div>";
+if(!d.listings.length)return head+"<div class=\"empty\">"+T("mkt_empty_network")+"</div>";
+return head+d.listings.map(p=>"<div class=\"product-card\"><div class=\"task-head\"><b>"+esc(p.title)+"</b><span class=\"badge\">"+T("kind_"+p.kind)+"</span></div><p>"+esc(p.description||"")+"</p><div class=\"task-meta\"><span>"+esc(p.category||T("mkt_general"))+"</span><span>"+coins(p.price&&p.price.coins)+"</span><span>"+(p.stock==null?T("mkt_unlimited"):(p.stock>0?T("mkt_left",{count:p.stock}):T("mkt_sold_out")))+"</span></div><div class=\"task-meta\"><span title=\""+esc(p.seller||"")+"\">"+T("mkt_seller")+" "+esc(String(p.seller||"").slice(0,10))+"…</span><span>"+T("mkt_seller_node",{address:esc(p.seller_node_address||"")})+"</span><span>"+T("mkt_last_seen",{when:p.last_seen_unix>0?esc(new Date(p.last_seen_unix*1000).toLocaleString()):"—"})+"</span></div></div>").join("");
+}
+
+async function loadNetwork(){
+const box=document.getElementById("mktNetwork");
+if(!box)return;
+try{
+const q=new URLSearchParams();
+if(netBrowse.q)q.set("q",netBrowse.q);
+if(netBrowse.kind)q.set("kind",netBrowse.kind);
+if(netBrowse.category)q.set("category",netBrowse.category);
+const d=await get("/api/storefront/network"+(q.toString()?"?"+q.toString():""));
+box.innerHTML=renderNetworkHtml(d);
+}catch(e){box.innerHTML="<div class=\"empty\">"+T("mkt_network_unavailable",{message:esc(e.message)})+"</div>";}
 }
 
 async function loadSeller(){

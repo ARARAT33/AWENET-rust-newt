@@ -20,17 +20,20 @@ return false;
 
 function render(){
 view.innerHTML="<div class=\"eco-hero\"><div><div class=\"eyebrow\">FOUNDER CONTROL CENTER</div><h1>"+T("fnd_hero_title")+"</h1><p>"+T("fnd_hero_sub")+"</p></div><div class=\"eco-orb\">★</div></div>"+
-"<div class=\"eco-tabs\"><button class=\"eco-tab active\" data-tab=\"overview\">"+T("fnd_tab_overview")+"</button><button class=\"eco-tab\" data-tab=\"publish\">"+T("fnd_tab_publish")+"</button><button class=\"eco-tab\" data-tab=\"review\">"+T("fnd_tab_review")+"</button><button class=\"eco-tab\" data-tab=\"price\">"+T("fnd_tab_price")+"</button><button class=\"eco-tab\" data-tab=\"suggestions\">"+T("fnd_tab_suggestions")+"</button><button class=\"eco-tab\" data-tab=\"store\">"+T("fnd_tab_store")+"</button><button class=\"eco-tab\" data-tab=\"passkey\">"+T("fnd_tab_passkey")+"</button></div>"+
+"<div class=\"eco-tabs\"><button class=\"eco-tab active\" data-tab=\"overview\">"+T("fnd_tab_overview")+"</button><button class=\"eco-tab\" data-tab=\"publish\">"+T("fnd_tab_publish")+"</button><button class=\"eco-tab\" data-tab=\"review\">"+T("fnd_tab_review")+"</button><button class=\"eco-tab\" data-tab=\"price\">"+T("fnd_tab_price")+"</button><button class=\"eco-tab\" data-tab=\"suggestions\">"+T("fnd_tab_suggestions")+"</button><button class=\"eco-tab\" data-tab=\"store\">"+T("fnd_tab_store")+"</button><button class=\"eco-tab\" data-tab=\"verifiers\">"+T("fnd_tab_verifiers")+"</button><button class=\"eco-tab\" data-tab=\"passkey\">"+T("fnd_tab_passkey")+"</button></div>"+
 "<section id=\"fnd-overview\" class=\"eco-panel\"><div id=\"fndOverview\"><div class=\"empty\">"+T("fnd_loading_overview")+"</div></div></section>"+
 "<section id=\"fnd-publish\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_publish_title")+"</h2></div><div class=\"notice\">"+T("fnd_publish_notice")+"</div><div class=\"eco-form-grid\"><input id=\"fndTitle\" placeholder=\""+T("awk_title_ph")+"\"><select id=\"fndCat\">"+categories.map(c=>"<option value=\""+c+"\">"+T("cat_"+c)+"</option>").join("")+"</select><select id=\"fndComplexity\">"+complexities.map(c=>"<option value=\""+c+"\">"+T("cx_"+c)+"</option>").join("")+"</select><input id=\"fndReward\" type=\"text\" placeholder=\""+T("fnd_reward_ph")+"\"><input id=\"fndDeadline\" type=\"number\" min=\"0\" placeholder=\""+T("awk_deadline_ph")+"\"><label class=\"eco-check\"><input type=\"checkbox\" id=\"fndTeam\"> "+T("fnd_team_check")+"</label></div><textarea id=\"fndDescription\" rows=\"4\" placeholder=\""+T("awk_desc_ph")+"\"></textarea><textarea id=\"fndOutcome\" rows=\"2\" placeholder=\""+T("awk_outcome_ph")+"\"></textarea><textarea id=\"fndCriteria\" rows=\"3\" placeholder=\""+T("awk_criteria_ph")+"\"></textarea><textarea id=\"fndSkills\" rows=\"2\" placeholder=\""+T("fnd_skills_ph")+"\"></textarea><textarea id=\"fndPhases\" rows=\"3\" placeholder=\""+T("fnd_phases_ph")+"\"></textarea><button class=\"primary\" id=\"fndPublish\">"+T("fnd_publish_btn")+"</button><div id=\"fndPublishState\" class=\"notice\"></div></div></section>"+
 "<section id=\"fnd-review\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_review_title")+"</h2></div><div class=\"notice\">"+T("fnd_review_notice")+"</div><div id=\"fndReview\"><div class=\"empty\">"+T("fnd_loading_review")+"</div></div></div></section>"+
 "<section id=\"fnd-price\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_price_title")+"</h2></div><div class=\"notice\">"+T("fnd_price_notice")+"</div><div class=\"eco-form-grid\"><input id=\"fndPrice\" type=\"number\" min=\"0.01\" step=\"0.01\" placeholder=\""+T("fnd_price_ph")+"\"><input id=\"fndEffective\" type=\"number\" min=\"0\" placeholder=\""+T("fnd_effective_ph")+"\"></div><textarea id=\"fndPriceReason\" rows=\"2\" placeholder=\""+T("fnd_price_reason_ph")+"\"></textarea><button class=\"primary\" id=\"fndSetPrice\">"+T("fnd_set_price")+"</button><div id=\"fndPriceState\" class=\"notice\"></div><div id=\"fndPriceHistory\"></div></div></section>"+
 "<section id=\"fnd-suggestions\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_sug_title")+"</h2></div><div class=\"notice\">"+T("fnd_sug_notice")+"</div><div id=\"fndSuggestions\"><div class=\"empty\">"+T("fnd_loading_sug")+"</div></div></div></section>"+
 "<section id=\"fnd-store\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_store_title")+"</h2></div><div class=\"notice\">"+T("fnd_store_notice")+"</div><div id=\"fndStore\"><div class=\"empty\">"+T("fnd_loading_store")+"</div></div></div></section>"+
+"<section id=\"fnd-verifiers\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_verifier_title")+"</h2></div><div class=\"notice\">"+T("fnd_verifier_notice")+"</div><div id=\"fndVerifiers\"><div class=\"empty\">"+T("fnd_loading_verifiers")+"</div></div><div class=\"eco-form-grid\"><input id=\"fndVerifierKey\" placeholder=\""+T("fnd_verifier_key_ph")+"\" style=\"min-width:320px\"></div><div class=\"eco-actions\"><button class=\"primary\" id=\"fndVerifierRenew\">"+T("fnd_verifier_renew")+"</button><button id=\"fndVerifierRefresh\">"+T("fnd_verifier_refresh")+"</button></div><div id=\"fndVerifierState\" class=\"notice\"></div></div></section>"+
 "<section id=\"fnd-passkey\" class=\"eco-panel\" hidden><div class=\"section panel\"><div class=\"section-head\"><h2>"+T("fnd_passkey_title")+"</h2></div><div class=\"notice\">"+T("fnd_passkey_notice")+"</div><div id=\"fndPasskeys\"><div class=\"empty\">"+T("fnd_loading_passkey")+"</div></div><div class=\"eco-form-grid\"><input id=\"fndPasskeyLabel\" placeholder=\""+T("fnd_passkey_label_ph")+"\"></div><div class=\"eco-actions\"><button class=\"primary\" id=\"fndPasskeyEnroll\">"+T("fnd_enroll")+"</button><button id=\"fndPasskeyStepUp\">"+T("fnd_stepup")+"</button></div><div id=\"fndPasskeyState\" class=\"notice\"></div></div></section>";
-bindTabs();loadOverview();loadReview();loadSuggestions();loadStore();loadPrice();loadPasskeys();
+bindTabs();loadOverview();loadReview();loadSuggestions();loadStore();loadPrice();loadVerifiers();loadPasskeys();
 document.getElementById("fndPublish").onclick=publishTask;
 document.getElementById("fndSetPrice").onclick=async()=>{const s=document.getElementById("fndPriceState");const cents=Number(document.getElementById("fndPrice").value);const reason=document.getElementById("fndPriceReason").value.trim();if(!(cents>0)||!reason){s.textContent=T("fnd_price_required");return}const body={new_price_usd_cents:Math.round(cents),reason};const eff=Number(document.getElementById("fndEffective").value);if(eff>0)body.effective_at_unix=eff;try{const r=await post("/api/founder/price",body);s.textContent=T("fnd_price_ok",{id:r.sequence});loadPrice()}catch(e){s.textContent=T("fnd_price_fail",{message:e.message})}};
+document.getElementById("fndVerifierRenew").onclick=ev=>renewVerifier(document.getElementById("fndVerifierKey").value,ev.currentTarget);
+document.getElementById("fndVerifierRefresh").onclick=()=>loadVerifiers();
 document.getElementById("fndPasskeyEnroll").onclick=enrollPasskey;
 document.getElementById("fndPasskeyStepUp").onclick=stepUp;
 }
@@ -138,6 +141,59 @@ box.innerHTML=orders.length?orders.map(o=>"<div class=\"task-card\"><div class=\
 box.querySelectorAll(".fnd-resolve").forEach(b=>b.onclick=async()=>{try{const r=await post("/api/founder/store/orders/"+b.dataset.id+"/resolve",{ruling:b.dataset.ruling});alert(T("fnd_settled",{amount:money(r.settled)}));loadStore();loadOverview()}catch(e){alert(T("fnd_resolve_fail",{message:e.message}))}});
 box.querySelectorAll(".fnd-refund").forEach(b=>b.onclick=async()=>{try{const r=await post("/api/founder/store/orders/"+b.dataset.id+"/refund",{});alert(T("fnd_refunded",{amount:money(r.refunded)}));loadStore();loadOverview()}catch(e){alert(T("fnd_refund_fail",{message:e.message}))}});
 }catch(e){box.innerHTML="<div class=\"empty\">"+T("fnd_store_unavailable",{message:esc(e.message)})+"</div>";}
+}
+
+/* Verifier certificate renewal (GET /api/verifier/enrollment,
+   POST /api/founder/verifier/renew): the founder key and any passkey
+   MFA session are checked by the node on every call — this UI only
+   supplies the verifier's public key (64 hex). Enrollment records and
+   certificate state are shown verbatim; only approved records get an
+   enabled renew button, and a renewal is reported only when the node
+   answers status "renewed". Testnet labels are the server's own. */
+function fndErr(e){try{const j=JSON.parse(e.message);return String(j.error||e.message)}catch(_){return String(e&&e.message||e)}}
+function verifierRenewable(r){return !!r&&r.status==="approved"&&/^[0-9a-fA-F]{64}$/.test(String(r.verifier_public_key||""))}
+function renderVerifiersHtml(d){
+const records=Array.isArray(d.records)?d.records:[];
+const unknown=T("fnd_verifier_unknown");
+let html="<div class=\"kv-grid\">"+
+"<span>"+T("fnd_verifier_network")+"</span><b>"+esc(d.network??unknown)+"</b>"+
+"<span>"+T("fnd_verifier_payout_status")+"</span><b>"+esc(d.payout_status??unknown)+"</b>"+
+"<span>"+T("fnd_verifier_spendable")+"</span><b>"+(d.is_spendable_balance===false?T("fnd_verifier_not_spendable"):unknown)+"</b>"+
+"<span>"+T("fnd_verifier_active")+"</span><b>"+esc(d.active_verifiers??unknown)+"</b>"+
+"<span>"+T("fnd_verifier_pending")+"</span><b>"+esc(d.pending_requests??unknown)+"</b>"+
+"<span>"+T("fnd_verifier_local_cert")+"</span><b>"+esc(d.local_certificate_status??unknown)+"</b>"+
+"<span>"+T("fnd_verifier_local_cert_expires")+"</span><b>"+(d.local_certificate_expires_at_unix==null?unknown:esc(new Date(Number(d.local_certificate_expires_at_unix)*1000).toLocaleString()))+"</b></div>";
+html+=records.length?records.map(r=>{
+const key=String(r.verifier_public_key||"");
+const can=verifierRenewable(r);
+return "<div class=\"task-card\"><div class=\"task-meta\"><span style=\"word-break:break-all\">"+esc(String(r.verifier??unknown).slice(0,16))+"…</span><span>"+esc(r.status??unknown)+"</span><span style=\"word-break:break-all\">"+esc(key.slice(0,16))+"…</span></div><div class=\"eco-actions\"><button class=\"primary fnd-verifier-renew\" data-key=\""+esc(key.toLowerCase())+"\""+(can?"":" disabled")+">"+T("fnd_verifier_renew")+"</button>"+(can?"":"<small>"+T("fnd_verifier_not_approved")+"</small>")+"</div></div>";
+}).join(""):"<div class=\"empty\">"+T("fnd_verifier_empty")+"</div>";
+return html;
+}
+async function renewVerifier(publicKey,btn){
+const s=document.getElementById("fndVerifierState");
+const key=String(publicKey||"").trim().toLowerCase();
+if(!/^[0-9a-f]{64}$/.test(key)){if(s)s.textContent=T("fnd_verifier_key_required");return}
+if(btn)btn.disabled=true;
+if(s)s.textContent=T("fnd_verifier_renewing");
+try{
+const r=await post("/api/founder/verifier/renew",{public_key:key});
+if(!r||r.status!=="renewed")throw Error(String((r&&r.status)||T("fnd_verifier_unknown")));
+if(s)s.textContent=T("fnd_verifier_renew_ok",{verifier:String(r.verifier||key).slice(0,16),status:String(r.certificate_status??T("fnd_verifier_unknown")),expires:r.expires_at_unix==null?T("fnd_verifier_unknown"):new Date(Number(r.expires_at_unix)*1000).toLocaleString()});
+await loadVerifiers();
+}catch(e){
+const message=fndErr(e);
+if(s)s.textContent=/MFA/.test(message)?T("fnd_verifier_renew_mfa"):T("fnd_verifier_renew_fail",{message});
+}finally{if(btn)btn.disabled=false}
+}
+async function loadVerifiers(){
+const box=document.getElementById("fndVerifiers");
+if(!box)return;
+try{
+const d=await get("/api/verifier/enrollment");
+box.innerHTML=renderVerifiersHtml(d);
+box.querySelectorAll(".fnd-verifier-renew").forEach(b=>b.onclick=()=>renewVerifier(b.dataset.key,b));
+}catch(e){box.innerHTML="<div class=\"empty\">"+esc(T("fnd_verifier_unavailable",{message:fndErr(e)}))+"</div>";}
 }
 
 async function loadPrice(){

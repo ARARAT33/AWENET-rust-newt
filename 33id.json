@@ -56,6 +56,11 @@
     "paidServices": false
   },
   "project": "AWENET",
+  "release": {
+    "changelog": "CHANGELOG.md",
+    "channel": "testnet",
+    "version": "0.1.0"
+  },
   "repository": "https://github.com/ARARAT33/AWENET",
   "role": "Decentralized networking and resource-sharing infrastructure for the AWE ecosystem (Rust workspace: core library + awe-node). Governed by 33ID standards; no runtime dependency on the 33ID website or repository.",
   "schemaVersion": 1

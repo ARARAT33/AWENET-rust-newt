@@ -42,7 +42,11 @@ use awep2p_core::resource_meter::SignedUsageReport;
 use awep2p_core::store_escrow::{DisputeRuling, StoreEscrow, StoreOrder};
 use awep2p_core::storefront::{Product, ProductFilter, ProductKind, Storefront};
 use awep2p_core::treasury::{Treasury, TreasuryFlow};
-use awep2p_core::verifier_net::{self as verifier_net_store, VerifierNet};
+use awep2p_core::contribution_accounting::{NETWORK_LABEL, PAYOUT_STATUS};
+use awep2p_core::verifier_enrollment::{
+    EnrollmentBook, EnrollmentError, EnrollmentRequest, EnrollmentStatus,
+};
+use awep2p_core::verifier_net::{self as verifier_net_store, CertificateStatus, VerifierNet};
 use awep2p_core::webauthn;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +82,11 @@ pub struct NodeEconomy {
     passkey_ceremony: Option<PasskeyCeremony>,
     #[serde(default)]
     genesis_synced: bool,
+    /// Verifier enrollment requests/decisions in front of the
+    /// founder-signed verifier registry. Pending confers nothing;
+    /// only founder approval enrolls (see core verifier_enrollment).
+    #[serde(default)]
+    pub verifier_enrollment: EnrollmentBook,
 }
 
 /// The dedicated marketplace escrow operator account. Buyer, seller and
@@ -158,6 +167,7 @@ pub fn load_or_create(identity: &Identity, path: &Path) -> (NodeEconomy, bool) {
         founder_guard: None,
         passkey_ceremony: None,
         genesis_synced: false,
+        verifier_enrollment: EnrollmentBook::new(),
     };
     (economy, true)
 }
@@ -551,8 +561,83 @@ fn spec_from_json(value: &serde_json::Value) -> Result<WorkTaskSpec, String> {
     })
 }
 
+/// Segments of a canonical economy path, or None for a form the
+/// UI dispatch never routes here. Origin-form paths start with a
+/// single `/`: `//api/...` and `api/...` (no leading slash) used
+/// to segment identically to `/api/...` after `trim_matches('/')`,
+/// so the allowed-methods table claimed those routes existed
+/// (OPTIONS answered 204 + Allow) while dispatch answered the
+/// allowed method itself with a 405 naming that same method.
+/// Trailing slashes stay accepted, as `handle` has always
+/// accepted them for the prefix routes; empty inner segments
+/// (`/api//tasks`) match no route and stay unknown.
+fn economy_segments(path: &str) -> Option<Vec<&str>> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    Some(path.trim_matches('/').split('/').collect())
+}
+
 /// Entry point used by the node UI server for economy endpoints.
 #[allow(clippy::too_many_arguments)]
+/// Real methods per economy route, mirroring the `handle` match
+/// below arm for arm. This is the single source the UI layer
+/// uses for OPTIONS 204 + Allow and for 405 responses, so the
+/// advertised methods cannot drift from the actual routing.
+/// Parameterized `id` segments match any single segment: the
+/// route shape is known even when the id later fails to parse
+/// (that stays a 400 for the correct method).
+pub fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
+    let segments = economy_segments(path)?;
+    Some(match segments.as_slice() {
+        ["api", "onecoin", "price"]
+        | ["api", "i18n", "messages"]
+        | ["api", "awenetwork", "task", _]
+        | ["api", "awenetwork", "profile"]
+        | ["api", "founder", "identity"]
+        | ["api", "founder", "overview"]
+        | ["api", "founder", "passkey", "status"]
+        | ["api", "storefront", "network"]
+        | ["api", "storefront", "seller"]
+        | ["api", "verifier", "net"]
+        | ["api", "verifier", "enrollment"] => "GET",
+        ["api", "awenetwork", "tasks"]
+        | ["api", "storefront", "products"]
+        | ["api", "storefront", "orders"] => "GET, POST",
+        ["api", "awenetwork", "task", _, "accept"]
+        | ["api", "awenetwork", "task", _, "submit"]
+        | ["api", "awenetwork", "submission", _, "resubmit"]
+        | ["api", "awenetwork", "suggest"]
+        | ["api", "founder", "passkey", "register", "options"]
+        | ["api", "founder", "passkey", "register"]
+        | ["api", "founder", "passkey", "step-up", "options"]
+        | ["api", "founder", "passkey", "step-up"]
+        | ["api", "founder", "price"]
+        | ["api", "founder", "submissions", _, "approve"]
+        | ["api", "founder", "submissions", _, "approve-team"]
+        | ["api", "founder", "submissions", _, "reject"]
+        | ["api", "founder", "submissions", _, "revise"]
+        | ["api", "founder", "tasks", _, "close"]
+        | ["api", "founder", "tasks", _, "cancel"]
+        | ["api", "founder", "suggestions", _, "approve"]
+        | ["api", "founder", "store", "orders", _, "resolve"]
+        | ["api", "founder", "store", "orders", _, "refund"]
+        | ["api", "storefront", "products", _, "update"]
+        | ["api", "storefront", "products", _, "deactivate"]
+        | ["api", "storefront", "orders", _, "confirm"]
+        | ["api", "storefront", "orders", _, "dispute"]
+        | ["api", "verifier", "reports"]
+        | ["api", "verifier", "enrollment", "request"]
+        | ["api", "founder", "verifier", "enrollment", "approve"]
+        | ["api", "founder", "verifier", "enrollment", "reject"]
+        | ["api", "founder", "verifier", "enroll"]
+        | ["api", "founder", "verifier", "renew"]
+        | ["api", "founder", "verifier", "retire"]
+        | ["api", "founder", "verifier", "window"] => "POST",
+        _ => return None,
+    })
+}
+
 pub fn handle(
     method: &str,
     target: &str,
@@ -571,10 +656,23 @@ pub fn handle(
         None => (target, ""),
     };
     if method == "OPTIONS" {
-        return ok(serde_json::json!({ "status": "ok" }));
+        // Known economy route: 204, no body (the UI layer adds the
+        // real Allow header from allowed_methods_for_path before
+        // this handler is even reached). Unknown paths fall
+        // through to the 404 arm below instead of claiming ok.
+        if allowed_methods_for_path(path).is_some() {
+            return ("204 No Content", JSON_MIME, String::new());
+        }
     }
     let params = parse_query(query);
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    // Same canonical-form gate as the allowed-methods table, so
+    // the handler and the advertised methods cannot disagree:
+    // non-canonical forms are unknown endpoints (404) for every
+    // method, never a handler run or a 405 naming the method
+    // that was just refused.
+    let Some(segments) = economy_segments(path) else {
+        return err(404, format!("unknown economy endpoint: {method} {path}"));
+    };
     let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     match (method, segments.as_slice()) {
         ("GET", ["api", "onecoin", "price"]) => price_public(economy_state),
@@ -745,10 +843,46 @@ pub fn handle(
             None => err(400, "order id must be a number".to_string()),
         },
         ("GET", ["api", "verifier", "net"]) => verifier_net_status(verifier_state),
+        ("GET", ["api", "verifier", "enrollment"]) => {
+            verifier_enrollment_status(identity, economy_state, verifier_state)
+        }
+        ("POST", ["api", "verifier", "enrollment", "request"]) => verifier_enrollment_request(
+            &parsed,
+            identity,
+            economy_state,
+            economy_path,
+            verifier_state,
+        ),
+        ("POST", ["api", "founder", "verifier", "enrollment", "approve"]) => {
+            founder_approve_enrollment(
+                &parsed,
+                identity,
+                economy_state,
+                economy_path,
+                verifier_state,
+                verifier_path,
+            )
+        }
+        ("POST", ["api", "founder", "verifier", "enrollment", "reject"]) => {
+            founder_reject_enrollment(
+                &parsed,
+                identity,
+                economy_state,
+                economy_path,
+                verifier_state,
+            )
+        }
         ("POST", ["api", "verifier", "reports"]) => {
             verifier_submit_report(&parsed, identity, verifier_state, verifier_path)
         }
         ("POST", ["api", "founder", "verifier", "enroll"]) => founder_enroll_verifier(
+            &parsed,
+            identity,
+            economy_state,
+            verifier_state,
+            verifier_path,
+        ),
+        ("POST", ["api", "founder", "verifier", "renew"]) => founder_renew_verifier(
             &parsed,
             identity,
             economy_state,
@@ -769,7 +903,22 @@ pub fn handle(
             verifier_state,
             verifier_path,
         ),
-        _ => err(404, format!("unknown economy endpoint: {method} {path}")),
+        // A known economy route with the wrong method is an honest
+        // 405 naming the allowed methods (the UI layer turns the
+        // status into the real Allow header); unknown paths 404.
+        _ => match allowed_methods_for_path(path) {
+            Some(allow) => (
+                "405 Method Not Allowed",
+                JSON_MIME,
+                serde_json::json!({
+                    "status": "error",
+                    "error": "method_not_allowed",
+                    "allow": allow,
+                })
+                .to_string(),
+            ),
+            None => err(404, format!("unknown economy endpoint: {method} {path}")),
+        },
     }
 }
 
@@ -2649,8 +2798,11 @@ fn verifier_net_status(verifier_state: &VerifierNetState) -> ApiResponse {
                 "verifier": certificate.verifier.to_hex(),
                 "public_key": hex::encode(certificate.public_key),
                 "enrolled_at_unix": certificate.enrolled_at_unix,
+                "issued_at_unix": certificate.issued_at(),
+                "expires_at_unix": certificate.expires_at_unix,
                 "retired_at_unix": certificate.retired_at_unix,
-                "active": certificate.is_active(),
+                "certificate_status": certificate.status_at(now).as_str(),
+                "active": certificate.is_active_at(now),
             })
         })
         .collect();
@@ -2672,7 +2824,7 @@ fn verifier_net_status(verifier_state: &VerifierNetState) -> ApiResponse {
         }));
     }
     ok(serde_json::json!({
-        "active_verifiers": verifier_net.registry().active_verifiers(),
+        "active_verifiers": verifier_net.registry().active_verifiers_at(now),
         "verifiers": verifiers,
         "windows": windows,
         "now_unix": now,
@@ -2784,6 +2936,316 @@ fn verifier_submit_report(
     ok(serde_json::json!({ "status": "accepted" }))
 }
 
+
+// ---------------------------------------------------------------------------
+// Verifier enrollment/approval: candidate-signed requests, founder
+// approval into the signed registry. Pending/rejected confers
+// nothing; only an approved (enrolled, active) verifier's receipts
+// can be network_verified. Testnet only: approval mints/pays nothing.
+// Lock order everywhere below: economy lock before verifier lock.
+// ---------------------------------------------------------------------------
+
+fn enrollment_labels() -> serde_json::Value {
+    serde_json::json!({
+        "network": NETWORK_LABEL,
+        "payout_status": PAYOUT_STATUS,
+        "is_spendable_balance": false,
+    })
+}
+
+fn enrollment_error_response(error: EnrollmentError) -> ApiResponse {
+    let status = match error {
+        EnrollmentError::NotFounder => 403,
+        EnrollmentError::UnknownRequest => 404,
+        _ => 400,
+    };
+    let mut body = enrollment_labels();
+    body["status"] = "error".into();
+    body["approval_status"] = "not_approved".into();
+    body["network_verified"] = false.into();
+    body["error"] = error.to_string().into();
+    let code = match status {
+        403 => "403 Forbidden",
+        404 => "404 Not Found",
+        _ => "400 Bad Request",
+    };
+    (code, JSON_MIME, body.to_string())
+}
+
+/// Honest approval state of one verifier key: the registry (active
+/// founder-signed certificate) is the only "approved"; the book
+/// supplies pending/rejected; anything else is unknown/not approved.
+fn approval_status_for(
+    book: &EnrollmentBook,
+    registry: &awep2p_core::verifier_net::VerifierRegistry,
+    public_key: &[u8; 32],
+    now_unix: u64,
+) -> &'static str {
+    match registry.certificate_status_at(public_key, now_unix) {
+        Some(CertificateStatus::Active) => "approved_active",
+        Some(CertificateStatus::Expired) => "approved_expired",
+        Some(CertificateStatus::LegacyNoExpiry) => "approved_legacy_no_expiry",
+        Some(CertificateStatus::NotYetValid) => "approved_not_yet_valid",
+        Some(CertificateStatus::Retired) => "approved_retired",
+        None => match book.latest_for_key(public_key) {
+            Some(record) => match record.status {
+                EnrollmentStatus::Pending => "pending",
+                EnrollmentStatus::Rejected => "rejected",
+                // Approved in the book but no active certificate:
+                // never claim approval the registry cannot back.
+                EnrollmentStatus::Approved => "not_approved",
+            },
+            None => "not_approved",
+        },
+    }
+}
+
+/// `GET /api/verifier/enrollment`: enrollment requests/decisions,
+/// the approved roster summary and this node's own approval state.
+fn verifier_enrollment_status(
+    identity: &Identity,
+    economy_state: &EconomyState,
+    verifier_state: &VerifierNetState,
+) -> ApiResponse {
+    let Ok(economy) = economy_state.lock() else {
+        return err(500, "economy state lock failed".to_string());
+    };
+    let Ok(verifier_net) = verifier_state.lock() else {
+        return err(500, "verifier state lock failed".to_string());
+    };
+    let registry = verifier_net.registry();
+    let records: Vec<serde_json::Value> = economy
+        .verifier_enrollment
+        .records()
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "request_id": record.request.request_id,
+                "verifier": record.request.verifier,
+                "verifier_public_key": record.request.verifier_public_key,
+                "status": record.status.as_str(),
+                "requested_at_unix": record.request.requested_at_unix,
+                "expires_at_unix": record.request.expires_at_unix,
+                "submitted_at_unix": record.submitted_at_unix,
+                "decided_at_unix": record.decided_at_unix,
+                "decided_by": record.decided_by,
+                "rejection_reason": record.rejection_reason,
+            })
+        })
+        .collect();
+    let mut body = enrollment_labels();
+    body["status"] = "ok".into();
+    body["founder"] =
+        AweId::from_public_key(registry.founder_public_key()).to_hex().into();
+    let now = now_unix();
+    body["active_verifiers"] = registry.active_verifiers_at(now).into();
+    let local_certificate = registry.certificate(&identity.public.public_key);
+    body["local_certificate_status"] = local_certificate
+        .map(|certificate| certificate.status_at(now).as_str())
+        .unwrap_or("none")
+        .into();
+    body["local_certificate_issued_at_unix"] = local_certificate
+        .map(|certificate| serde_json::json!(certificate.issued_at()))
+        .unwrap_or(serde_json::Value::Null);
+    body["local_certificate_expires_at_unix"] = local_certificate
+        .and_then(|certificate| certificate.expires_at_unix)
+        .map(|expires| serde_json::json!(expires))
+        .unwrap_or(serde_json::Value::Null);
+    body["local_node"] = identity.public.awe_id.to_hex().into();
+    body["local_approval_status"] = approval_status_for(
+        &economy.verifier_enrollment,
+        registry,
+        &identity.public.public_key,
+        now,
+    )
+    .into();
+    body["pending_requests"] = economy
+        .verifier_enrollment
+        .records()
+        .iter()
+        .filter(|record| record.status == EnrollmentStatus::Pending)
+        .count()
+        .into();
+    body["records"] = records.into();
+    ok(body)
+}
+
+/// `POST /api/verifier/enrollment/request`: submit a candidate-signed
+/// enrollment request (`{"request": {...}}`), or — with an empty
+/// body — this node signs and submits its own request. The result
+/// is always `pending`: submission is never approval.
+fn verifier_enrollment_request(
+    parsed: &serde_json::Value,
+    identity: &Identity,
+    economy_state: &EconomyState,
+    economy_path: &Path,
+    verifier_state: &VerifierNetState,
+) -> ApiResponse {
+    let now = now_unix();
+    let request = match parsed.get("request") {
+        Some(value) if !value.is_null() => {
+            match serde_json::from_value::<EnrollmentRequest>(value.clone()) {
+                Ok(request) => request,
+                Err(error) => {
+                    return err(400, format!("invalid enrollment request: {error}"))
+                }
+            }
+        }
+        _ => EnrollmentRequest::create(identity, now),
+    };
+    let Ok(mut economy) = economy_state.lock() else {
+        return err(500, "economy state lock failed".to_string());
+    };
+    let record = {
+        let Ok(verifier_net) = verifier_state.lock() else {
+            return err(500, "verifier state lock failed".to_string());
+        };
+        match economy.verifier_enrollment.submit(
+            request,
+            Some(verifier_net.registry()),
+            now,
+        ) {
+            Ok(record) => record,
+            Err(error) => return enrollment_error_response(error),
+        }
+    };
+    if let Err(message) = save_economy(&economy, economy_path) {
+        return err(
+            500,
+            format!("enrollment persistence failed: {message}"),
+        );
+    }
+    let mut body = enrollment_labels();
+    body["status"] = "pending".into();
+    body["approval_status"] = "pending".into();
+    body["network_verified"] = false.into();
+    body["request_id"] = record.request.request_id.clone().into();
+    body["verifier"] = record.request.verifier.clone().into();
+    body["verifier_public_key"] = record.request.verifier_public_key.clone().into();
+    body["expires_at_unix"] = record.request.expires_at_unix.into();
+    body["request"] = serde_json::to_value(&record.request).unwrap_or_default();
+    ok(body)
+}
+
+fn parse_request_id(parsed: &serde_json::Value) -> Result<String, ApiResponse> {
+    parsed
+        .get("request_id")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| err(400, "request_id is required".to_string()))
+}
+
+/// `POST /api/founder/verifier/enrollment/approve`: founder-only
+/// (same gate as direct enroll, incl. passkey step-up when enrolled).
+/// Approval enrolls the candidate in the signed registry; only then
+/// can its contribution receipts be network_verified.
+fn founder_approve_enrollment(
+    parsed: &serde_json::Value,
+    identity: &Identity,
+    economy_state: &EconomyState,
+    economy_path: &Path,
+    verifier_state: &VerifierNetState,
+    verifier_path: &Path,
+) -> ApiResponse {
+    let request_id = match parse_request_id(parsed) {
+        Ok(request_id) => request_id,
+        Err(response) => return response,
+    };
+    let Ok(mut economy) = economy_state.lock() else {
+        return err(500, "economy state lock failed".to_string());
+    };
+    if let Some(response) = require_founder_action(&economy, identity) {
+        return response;
+    }
+    let now = now_unix();
+    let certificate = {
+        let Ok(mut verifier_net) = verifier_state.lock() else {
+            return err(500, "verifier state lock failed".to_string());
+        };
+        let certificate = match economy.verifier_enrollment.approve(
+            &request_id,
+            identity,
+            verifier_net.registry_mut(),
+            now,
+        ) {
+            Ok(certificate) => certificate,
+            Err(error) => return enrollment_error_response(error),
+        };
+        if let Err(message) = save_verifier_net(&verifier_net, verifier_path, identity) {
+            return err(
+                500,
+                format!("verifier snapshot persistence failed: {message}"),
+            );
+        }
+        certificate
+    };
+    if let Err(message) = save_economy(&economy, economy_path) {
+        return err(500, format!("enrollment persistence failed: {message}"));
+    }
+    let mut body = enrollment_labels();
+    body["status"] = "approved".into();
+    body["approval_status"] = "approved_active".into();
+    body["request_id"] = request_id.into();
+    body["verifier"] = certificate.verifier.to_hex().into();
+    body["verifier_public_key"] = hex::encode(certificate.public_key).into();
+    body["enrolled_at_unix"] = certificate.enrolled_at_unix.into();
+    ok(body)
+}
+
+/// `POST /api/founder/verifier/enrollment/reject`: founder-only;
+/// rejection is recorded and confers nothing.
+fn founder_reject_enrollment(
+    parsed: &serde_json::Value,
+    identity: &Identity,
+    economy_state: &EconomyState,
+    economy_path: &Path,
+    verifier_state: &VerifierNetState,
+) -> ApiResponse {
+    let request_id = match parse_request_id(parsed) {
+        Ok(request_id) => request_id,
+        Err(response) => return response,
+    };
+    let reason = parsed
+        .get("reason")
+        .and_then(|value| value.as_str())
+        .unwrap_or("rejected by founder")
+        .to_string();
+    let Ok(mut economy) = economy_state.lock() else {
+        return err(500, "economy state lock failed".to_string());
+    };
+    if let Some(response) = require_founder_action(&economy, identity) {
+        return response;
+    }
+    let now = now_unix();
+    let record = {
+        let Ok(verifier_net) = verifier_state.lock() else {
+            return err(500, "verifier state lock failed".to_string());
+        };
+        match economy.verifier_enrollment.reject(
+            &request_id,
+            identity,
+            verifier_net.registry(),
+            &reason,
+            now,
+        ) {
+            Ok(record) => record,
+            Err(error) => return enrollment_error_response(error),
+        }
+    };
+    if let Err(message) = save_economy(&economy, economy_path) {
+        return err(500, format!("enrollment persistence failed: {message}"));
+    }
+    let mut body = enrollment_labels();
+    body["status"] = "rejected".into();
+    body["approval_status"] = "rejected".into();
+    body["network_verified"] = false.into();
+    body["request_id"] = record.request.request_id.into();
+    body["verifier"] = record.request.verifier.into();
+    body["rejection_reason"] = record.rejection_reason.into();
+    ok(body)
+}
+
 /// `POST /api/founder/verifier/enroll`: the founder enrolls a live peer
 /// node as a usage verifier by its public node key. Founder-only and
 /// backend-gated exactly like every other founder action; the economy
@@ -2829,6 +3291,55 @@ fn founder_enroll_verifier(
         "verifier": certificate.verifier.to_hex(),
         "public_key": hex::encode(certificate.public_key),
         "enrolled_at_unix": certificate.enrolled_at_unix,
+        "issued_at_unix": certificate.issued_at(),
+        "expires_at_unix": certificate.expires_at_unix,
+        "certificate_status": certificate.status_at(now).as_str(),
+    }))
+}
+
+/// `POST /api/founder/verifier/renew`: the founder renews an
+/// enrolled verifier's certificate (fresh founder-signed
+/// issued/expires window), including expired and legacy no-expiry
+/// certificates. Founder-only, same gating as enroll.
+fn founder_renew_verifier(
+    parsed: &serde_json::Value,
+    identity: &Identity,
+    economy_state: &EconomyState,
+    verifier_state: &VerifierNetState,
+    verifier_path: &Path,
+) -> ApiResponse {
+    let Ok(economy) = economy_state.lock() else {
+        return err(500, "economy state lock failed".to_string());
+    };
+    if let Some(response) = require_founder_action(&economy, identity) {
+        return response;
+    }
+    let verifier_public_key = match parse_hex_32(parsed, "public_key") {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    let now = now_unix();
+    let Ok(mut verifier_net) = verifier_state.lock() else {
+        return err(500, "verifier state lock failed".to_string());
+    };
+    let certificate = match verifier_net.renew_verifier(identity, &verifier_public_key, now) {
+        Ok(certificate) => certificate,
+        Err(message) => return err(400, message.to_string()),
+    };
+    if let Err(message) = save_verifier_net(&verifier_net, verifier_path, identity) {
+        return err(
+            500,
+            format!("verifier snapshot persistence failed: {message}"),
+        );
+    }
+    ok(serde_json::json!({
+        "status": "renewed",
+        "verifier": certificate.verifier.to_hex(),
+        "public_key": hex::encode(certificate.public_key),
+        "enrolled_at_unix": certificate.enrolled_at_unix,
+        "issued_at_unix": certificate.issued_at(),
+        "expires_at_unix": certificate.expires_at_unix,
+        "certificate_status": certificate.status_at(now).as_str(),
     }))
 }
 
@@ -3321,4 +3832,257 @@ mod tests {
         );
         assert_eq!(status, "400 Bad Request", "{response}");
     }
+
+    #[test]
+    fn wrong_method_on_known_economy_route_is_405_and_options_is_honest() {
+        let founder = identity("api-methods");
+        let dir = temp_dir("methods");
+        let (economy, _created) = load_or_create(&founder, &dir.join("economy.json"));
+        let economy_state: EconomyState = Arc::new(Mutex::new(economy));
+        let ledger: LedgerState = Arc::new(Mutex::new(OnecoinLedger::default()));
+        let verifier_state: VerifierNetState = Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
+        let marketplace_state = Arc::new(Mutex::new(RemoteCatalog::new()));
+        let call = |method: &str, target: &str| {
+            handle(
+                method,
+                target,
+                "",
+                &founder,
+                &ledger,
+                &economy_state,
+                &dir.join("economy.json"),
+                &dir.join("ledger.json"),
+                &verifier_state,
+                &dir.join("verifier-net.json"),
+                &marketplace_state,
+            )
+        };
+        // DELETE on a GET,POST route: 405 naming both methods.
+        let (status, _mime, response) = call("DELETE", "/api/awenetwork/tasks");
+        assert_eq!(status, "405 Method Not Allowed", "{response}");
+        assert!(response.contains(r#""allow":"GET, POST""#), "{response}");
+        // GET on a POST-only parameterized route: 405 naming POST.
+        let (status, _mime, response) = call("GET", "/api/storefront/orders/3/confirm");
+        assert_eq!(status, "405 Method Not Allowed", "{response}");
+        assert!(response.contains(r#""allow":"POST""#), "{response}");
+        // OPTIONS on a known route: 204 with no body; on an
+        // unknown economy path it stays 404, never a blanket ok.
+        let (status, _mime, response) = call("OPTIONS", "/api/onecoin/price");
+        assert_eq!(status, "204 No Content", "{response}");
+        assert!(response.is_empty(), "{response}");
+        let (status, _mime, _response) = call("OPTIONS", "/api/awenetwork/nope");
+        assert_eq!(status, "404 Not Found");
+        let (status, _mime, _response) = call("DELETE", "/api/awenetwork/nope");
+        assert_eq!(status, "404 Not Found");
+        // Trailing-slash forms the handler accepts stay known
+        // routes with the same methods, price route included.
+        assert_eq!(allowed_methods_for_path("/api/onecoin/price/"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/tasks/"),
+            Some("GET, POST")
+        );
+        let (status, _mime, response) = call("GET", "/api/onecoin/price/");
+        assert_eq!(status, "200 OK", "{response}");
+        let (status, _mime, response) = call("DELETE", "/api/onecoin/price/");
+        assert_eq!(status, "405 Method Not Allowed", "{response}");
+        assert!(response.contains(r#""allow":"GET""#), "{response}");
+        let (status, _mime, response) = call("OPTIONS", "/api/onecoin/price/");
+        assert_eq!(status, "204 No Content", "{response}");
+        assert!(response.is_empty(), "{response}");
+        // Non-canonical forms are unknown for every method: no
+        // Allow entry, no handler run, no 405 naming the refused
+        // method. `//api/...` and `api/...` are not `/api/...`.
+        for path in [
+            "//api/onecoin/price",
+            "api/onecoin/price",
+            "//api/awenetwork/tasks",
+            "api/awenetwork/tasks",
+            "/api//awenetwork/tasks",
+        ] {
+            assert_eq!(allowed_methods_for_path(path), None, "{path}");
+            for method in ["GET", "POST", "DELETE", "OPTIONS"] {
+                let (status, _mime, response) = call(method, path);
+                assert_eq!(status, "404 Not Found", "{method} {path}: {response}");
+            }
+        }
+    }
+    #[test]
+    fn verifier_enrollment_request_approval_and_rejection_flow() {
+        let founder = identity("enroll-founder");
+        let candidate = identity("enroll-candidate");
+        let rejected = identity("enroll-rejected");
+        let dir = temp_dir("enrollment");
+        let economy_path = dir.join("economy.json");
+        let ledger_path = dir.join("ledger.json");
+        let verifier_path = dir.join("verifier-net.json");
+        let (economy, _created) = load_or_create(&founder, &economy_path);
+        let economy_state: EconomyState = Arc::new(Mutex::new(economy));
+        let ledger: LedgerState = Arc::new(Mutex::new(OnecoinLedger::default()));
+        let verifier_state: VerifierNetState =
+            Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
+        let call = |method: &str, path: &str, body: &str, who: &Identity| {
+            handle(
+                method,
+                path,
+                body,
+                who,
+                &ledger,
+                &economy_state,
+                &economy_path,
+                &ledger_path,
+                &verifier_state,
+                &verifier_path,
+                &Arc::new(Mutex::new(RemoteCatalog::new())),
+            )
+        };
+
+        // Method honesty for the new routes.
+        assert_eq!(
+            allowed_methods_for_path("/api/verifier/enrollment"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/verifier/enrollment/request"),
+            Some("POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/founder/verifier/enrollment/approve"),
+            Some("POST")
+        );
+
+        // Forged request (attacker signature over candidate claim)
+        // is refused and records nothing.
+        let mut forged = EnrollmentRequest::create(&candidate, now_unix());
+        forged.signature = hex::encode(founder.sign(&forged.signing_bytes()));
+        let body = serde_json::json!({ "request": forged }).to_string();
+        let (status, _mime, response) =
+            call("POST", "/api/verifier/enrollment/request", &body, &founder);
+        assert_eq!(status, "400 Bad Request", "{response}");
+        assert!(response.contains(r#""network_verified":false"#), "{response}");
+
+        // Candidate-signed request lands pending, confers nothing.
+        let request = EnrollmentRequest::create(&candidate, now_unix());
+        let request_id = request.request_id.clone();
+        let body = serde_json::json!({ "request": request }).to_string();
+        let (status, _mime, response) =
+            call("POST", "/api/verifier/enrollment/request", &body, &founder);
+        assert_eq!(status, "200 OK", "{response}");
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["status"], "pending");
+        assert_eq!(parsed["approval_status"], "pending");
+        assert_eq!(parsed["network"], "testnet");
+        assert_eq!(parsed["payout_status"], "accrued_testnet_only_not_paid");
+        assert_eq!(parsed["is_spendable_balance"], false);
+        assert_eq!(parsed["network_verified"], false);
+        assert!(
+            !verifier_state
+                .lock()
+                .unwrap()
+                .registry()
+                .is_active(&candidate.public.public_key),
+            "pending must not enroll"
+        );
+
+        // Status shows pending + zero active verifiers.
+        let (status, _mime, response) =
+            call("GET", "/api/verifier/enrollment", "", &founder);
+        assert_eq!(status, "200 OK", "{response}");
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["pending_requests"], 1);
+        assert_eq!(parsed["active_verifiers"], 0);
+        assert_eq!(parsed["local_approval_status"], "not_approved");
+        assert_eq!(parsed["records"][0]["status"], "pending");
+
+        // The candidate cannot approve itself (founder gate).
+        let body = serde_json::json!({ "request_id": request_id }).to_string();
+        let (status, _mime, response) = call(
+            "POST",
+            "/api/founder/verifier/enrollment/approve",
+            &body,
+            &candidate,
+        );
+        assert_eq!(status, "403 Forbidden", "{response}");
+        assert!(
+            !verifier_state
+                .lock()
+                .unwrap()
+                .registry()
+                .is_active(&candidate.public.public_key)
+        );
+
+        // Founder approval enrolls with a signed certificate.
+        let (status, _mime, response) = call(
+            "POST",
+            "/api/founder/verifier/enrollment/approve",
+            &body,
+            &founder,
+        );
+        assert_eq!(status, "200 OK", "{response}");
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["status"], "approved");
+        assert_eq!(parsed["approval_status"], "approved_active");
+        assert_eq!(parsed["network"], "testnet");
+        assert!(
+            verifier_state
+                .lock()
+                .unwrap()
+                .registry()
+                .is_active(&candidate.public.public_key)
+        );
+        // Approval persisted: economy book + verifier snapshot reload.
+        let (reloaded, _created) = load_or_create(&founder, &economy_path);
+        assert_eq!(
+            reloaded.verifier_enrollment.records()[0].status,
+            EnrollmentStatus::Approved
+        );
+        let net = verifier_net_store::load(&verifier_path, &founder).unwrap();
+        assert!(net.registry().is_active(&candidate.public.public_key));
+
+        // Rejection flow: recorded, confers nothing, cannot approve after.
+        let request = EnrollmentRequest::create(&rejected, now_unix());
+        let rejected_id = request.request_id.clone();
+        let body = serde_json::json!({ "request": request }).to_string();
+        let (status, _mime, _response) =
+            call("POST", "/api/verifier/enrollment/request", &body, &founder);
+        assert_eq!(status, "200 OK");
+        let body = serde_json::json!({
+            "request_id": rejected_id,
+            "reason": "insufficient uptime evidence",
+        })
+        .to_string();
+        let (status, _mime, response) = call(
+            "POST",
+            "/api/founder/verifier/enrollment/reject",
+            &body,
+            &founder,
+        );
+        assert_eq!(status, "200 OK", "{response}");
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["approval_status"], "rejected");
+        assert_eq!(parsed["network_verified"], false);
+        let (status, _mime, response) = call(
+            "POST",
+            "/api/founder/verifier/enrollment/approve",
+            &body,
+            &founder,
+        );
+        assert_eq!(status, "400 Bad Request", "{response}");
+        assert!(
+            !verifier_state
+                .lock()
+                .unwrap()
+                .registry()
+                .is_active(&rejected.public.public_key)
+        );
+
+        // Local node self-request: signed by this node, still pending.
+        let (status, _mime, response) =
+            call("POST", "/api/verifier/enrollment/request", "{}", &founder);
+        assert_eq!(status, "200 OK", "{response}");
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["approval_status"], "pending");
+        assert_eq!(parsed["verifier"], founder.public.awe_id.to_hex());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

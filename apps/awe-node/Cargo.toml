@@ -8,6 +8,10 @@ license.workspace = true
 name = "awe-node"
 path = "src/main.rs"
 
+[[bin]]
+name = "awe-receipt-verify"
+path = "src/bin/awe-receipt-verify.rs"
+
 [dependencies]
 awep2p-core = { path = "../../core" }
 anyhow.workspace = true
