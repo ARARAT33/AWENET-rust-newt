@@ -623,6 +623,7 @@ pub fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle(
     method: &str,
     target: &str,

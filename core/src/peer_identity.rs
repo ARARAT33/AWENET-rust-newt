@@ -22,7 +22,11 @@ pub fn base64url_nopad(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(ALPHABET[(n >> 18) as usize & 63] as char);
         out.push(ALPHABET[(n >> 12) as usize & 63] as char);
@@ -70,7 +74,9 @@ pub fn iso8601_utc(epoch: i64) -> String {
 fn valid_capability(c: &str) -> bool {
     !c.is_empty()
         && c.len() <= 64
-        && c.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && c.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && c.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'/' | b'-')
         })
@@ -139,7 +145,6 @@ pub fn build_announcement(
     }))
 }
 
-
 /// Project -> subjectKind pairs of contract v1 (four-project scope),
 /// mirroring the 33ID checker's PROJECT_SUBJECTS exactly.
 pub const PROJECT_SUBJECTS: [(&str, &str); 4] = [
@@ -150,9 +155,22 @@ pub const PROJECT_SUBJECTS: [(&str, &str); 4] = [
 ];
 
 const FIELDS: [&str; 16] = [
-    "version", "kind", "algorithm", "identityId", "publicKey", "project",
-    "subjectKind", "status", "capabilities", "nonce", "issuedAt",
-    "expiresAt", "issuedAtEpoch", "expiresAtEpoch", "signature", "note",
+    "version",
+    "kind",
+    "algorithm",
+    "identityId",
+    "publicKey",
+    "project",
+    "subjectKind",
+    "status",
+    "capabilities",
+    "nonce",
+    "issuedAt",
+    "expiresAt",
+    "issuedAtEpoch",
+    "expiresAtEpoch",
+    "signature",
+    "note",
 ];
 
 /// Strict canonical base64url decode: exact length, alphabet only, and
@@ -237,7 +255,9 @@ pub fn verify_announcement(
         return Err("algorithm must be Ed25519".into());
     }
     if get_str("status") != Some("local-unapproved") {
-        return Err("status must be local-unapproved; an announcement can never claim approval".into());
+        return Err(
+            "status must be local-unapproved; an announcement can never claim approval".into(),
+        );
     }
     let project = get_str("project").ok_or("project missing")?;
     let subject = PROJECT_SUBJECTS
@@ -248,12 +268,10 @@ pub fn verify_announcement(
     if get_str("subjectKind") != Some(subject) {
         return Err("subjectKind does not match project".into());
     }
-    let public_key: [u8; 32] = base64url_decode_canonical(
-        get_str("publicKey").ok_or("publicKey missing")?,
-        32,
-    )
-    .and_then(|v| v.try_into().ok())
-    .ok_or("publicKey must be canonical base64url (32 bytes)")?;
+    let public_key: [u8; 32] =
+        base64url_decode_canonical(get_str("publicKey").ok_or("publicKey missing")?, 32)
+            .and_then(|v| v.try_into().ok())
+            .ok_or("publicKey must be canonical base64url (32 bytes)")?;
     let identity_id = get_str("identityId").ok_or("identityId missing")?;
     if identity_id != identity_id_for(&public_key) {
         return Err("identityId is not the SHA-256 derivation of publicKey".into());
@@ -307,12 +325,10 @@ pub fn verify_announcement(
             return Err("note must be the canonical local-unapproved disclaimer".into());
         }
     }
-    let signature: [u8; 64] = base64url_decode_canonical(
-        get_str("signature").ok_or("signature missing")?,
-        64,
-    )
-    .and_then(|v| v.try_into().ok())
-    .ok_or("signature must be canonical base64url (64 bytes)")?;
+    let signature: [u8; 64] =
+        base64url_decode_canonical(get_str("signature").ok_or("signature missing")?, 64)
+            .and_then(|v| v.try_into().ok())
+            .ok_or("signature must be canonical base64url (64 bytes)")?;
     let payload = [
         "33id-peer-announcement-v1".to_string(),
         identity_id.to_string(),
@@ -930,7 +946,8 @@ impl GossipRelayTracker {
         connected: &std::collections::BTreeSet<String>,
         current: &[serde_json::Value],
     ) {
-        self.peers.retain(|peer_key, _| connected.contains(peer_key));
+        self.peers
+            .retain(|peer_key, _| connected.contains(peer_key));
         let current_keys: std::collections::BTreeSet<String> =
             current.iter().map(gossip_announcement_key).collect();
         for state in self.peers.values_mut() {
@@ -1314,15 +1331,13 @@ impl PeerIdentityRegistry {
 }
 
 #[cfg(test)]
+#[allow(clippy::cloned_ref_to_slice_refs)]
 mod tests {
     use super::*;
     use crate::identity::Username;
 
     fn identity() -> Identity {
-        Identity::from_secret(
-            Username::new("peer-test").unwrap(),
-            [7u8; 32],
-        )
+        Identity::from_secret(Username::new("peer-test").unwrap(), [7u8; 32])
     }
 
     #[test]
@@ -1500,8 +1515,10 @@ mod tests {
         assert_eq!(report.dropped, 0);
         let listed = reloaded.list(now + 10);
         assert_eq!(listed.len(), 2);
-        let mut announcements: Vec<_> =
-            listed.iter().map(|entry| entry.announcement.clone()).collect();
+        let mut announcements: Vec<_> = listed
+            .iter()
+            .map(|entry| entry.announcement.clone())
+            .collect();
         announcements.sort_by_key(|a| a["identityId"].as_str().unwrap().to_string());
         let mut expected = vec![a1, a2];
         expected.sort_by_key(|a| a["identityId"].as_str().unwrap().to_string());
@@ -1556,8 +1573,7 @@ mod tests {
         let dir = temp_registry_dir("dropped");
         let path = dir.join("peer-identities.json");
         let valid = build_announcement(&identity(), &["storage"], now, 3600).unwrap();
-        let mut tampered =
-            build_announcement(&other_identity(), &["storage"], now, 3600).unwrap();
+        let mut tampered = build_announcement(&other_identity(), &["storage"], now, 3600).unwrap();
         tampered["capabilities"] = serde_json::json!(["storage", "admin"]);
         let expired =
             build_announcement(&other_identity(), &["storage"], now - 7200, 3600).unwrap();
@@ -1679,7 +1695,10 @@ mod tests {
         // Without an own announcement only recorded peers export,
         // and an offset past the end is an empty (final) batch.
         assert_eq!(reg.export_batch(now + 5, 0, None).unwrap(), vec![peer]);
-        assert!(reg.export_batch(now + 5, 99, Some(&own)).unwrap().is_empty());
+        assert!(reg
+            .export_batch(now + 5, 99, Some(&own))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1782,8 +1801,7 @@ mod tests {
         assert!(decode_gossip_batch(br#"[]"#).is_err());
         let big = vec![own.clone(); MAX_GOSSIP_BATCH + 1];
         assert!(encode_gossip_batch(&big).is_err());
-        let big_payload =
-            serde_json::to_vec(&serde_json::json!({ "announcements": big })).unwrap();
+        let big_payload = serde_json::to_vec(&serde_json::json!({ "announcements": big })).unwrap();
         assert!(decode_gossip_batch(&big_payload).is_err());
         assert!(decode_gossip_batch(&vec![b' '; MAX_GOSSIP_PAYLOAD_BYTES + 1]).is_err());
         // Empty batches are rejected, never sent or accepted as a

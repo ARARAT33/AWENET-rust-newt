@@ -98,17 +98,18 @@ impl PeerDirectory {
             .map(|old| record.sequence > old.sequence)
             .unwrap_or(true);
 
-        if accept && !self.records.contains_key(&record.node_id) {
+        if accept
+            && !self.records.contains_key(&record.node_id)
+            && self.records.len() >= self.max_records
+        {
+            // Reclaim expired entries first. If the directory is still
+            // full of live records, reject the newcomer fail-closed:
+            // evicting a live entry (the old behaviour evicted the
+            // lowest-sequence record) lets a flood of fresh identities
+            // flush legitimate peers out of the directory.
+            self.expire(now_unix);
             if self.records.len() >= self.max_records {
-                // Reclaim expired entries first. If the directory is still
-                // full of live records, reject the newcomer fail-closed:
-                // evicting a live entry (the old behaviour evicted the
-                // lowest-sequence record) lets a flood of fresh identities
-                // flush legitimate peers out of the directory.
-                self.expire(now_unix);
-                if self.records.len() >= self.max_records {
-                    return Ok(false);
-                }
+                return Ok(false);
             }
         }
         if accept {

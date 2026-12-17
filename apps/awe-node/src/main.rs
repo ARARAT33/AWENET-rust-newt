@@ -216,7 +216,6 @@ async fn wait_for_manifest_ack(
     }
 }
 
-
 /// Distinct remote placement nodes a manifest should be auto-replicated
 /// to after `/api/storage/put`: every non-local node named in the shard
 /// placement plan that is still a known peer, deduplicated in plan
@@ -1848,10 +1847,7 @@ fn http_response_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8>
 /// the header terminator; if it is missing the bytes pass through
 /// unchanged rather than being truncated blindly.
 fn strip_http_body(response: Vec<u8>) -> Vec<u8> {
-    match response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-    {
+    match response.windows(4).position(|window| window == b"\r\n\r\n") {
         Some(end) => response[..end + 4].to_vec(),
         None => response,
     }
@@ -3095,7 +3091,6 @@ fn gossip_metrics_json(
     })
 }
 
-
 /// A known site-host path: `/site/<64-hex site id>` optionally
 /// followed by `/...`. Anything else under `/site/` (short or
 /// non-hex id, extra characters glued to the id) is not a known
@@ -3209,26 +3204,72 @@ fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
         // GET-only (HEAD routes as GET); naming them here makes
         // OPTIONS answer 204 + Allow and wrong methods reach the
         // honest 405 arm instead of running the handler.
-        "/" | "/index.html" | "/style.css" | "/app.js" | "/onecoin.js" | "/onecoin.css"
-        | "/economy.css" | "/awenetwork.js" | "/storefront.js" | "/founder.js"
-        | "/vendor/qrcode.js" | "/i18n.js" | "/api/node" | "/api/policy" | "/api/status"
-        | "/api/federation" | "/api/health" | "/api/call/signals" | "/api/groups"
-        | "/api/channels" | "/api/messenger" | "/api/store/catalog" | "/api/security"
-        | "/api/storage/get" | "/api/storage/health" | "/api/storage"
-        | "/api/admin/users" | "/api/auth/session" | "/api/identity/gossip/metrics"
-        | "/api/identity/peers" | "/api/identity/peers/export" | "/api/onebank/wallet"
-        | "/api/security/passkeys" | "/api/sites" | "/api/storage/manifests"
-        | "/api/users" | "/api/network/topology" => "GET",
-        "/api/admin/users/role" | "/api/admin/users/status" | "/api/auth/challenge"
-        | "/api/auth/login" | "/api/auth/logout" | "/api/call/signal"
-        | "/api/channels/create" | "/api/channels/publish" | "/api/channels/subscribe"
-        | "/api/connect" | "/api/federation/generate" | "/api/federation/import"
-        | "/api/groups/create" | "/api/groups/send" | "/api/identity/peers/sync"
-        | "/api/messenger/send" | "/api/onebank/wallet/send" | "/api/resources/admit"
-        | "/api/sites/publish" | "/api/storage/manifests/replicate" | "/api/storage/push"
-        | "/api/storage/put" | "/api/store/install" | "/api/users/register" => "POST",
-        "/api/identity/announcement" | "/api/network/control" | "/api/onebank/contribution"
-        | "/api/onebank/exchange/offers" | "/api/resources/limits" => "GET, POST",
+        "/"
+        | "/index.html"
+        | "/style.css"
+        | "/app.js"
+        | "/onecoin.js"
+        | "/onecoin.css"
+        | "/economy.css"
+        | "/awenetwork.js"
+        | "/storefront.js"
+        | "/founder.js"
+        | "/vendor/qrcode.js"
+        | "/i18n.js"
+        | "/api/node"
+        | "/api/policy"
+        | "/api/status"
+        | "/api/federation"
+        | "/api/health"
+        | "/api/call/signals"
+        | "/api/groups"
+        | "/api/channels"
+        | "/api/messenger"
+        | "/api/store/catalog"
+        | "/api/security"
+        | "/api/storage/get"
+        | "/api/storage/health"
+        | "/api/storage"
+        | "/api/admin/users"
+        | "/api/auth/session"
+        | "/api/identity/gossip/metrics"
+        | "/api/identity/peers"
+        | "/api/identity/peers/export"
+        | "/api/onebank/wallet"
+        | "/api/security/passkeys"
+        | "/api/sites"
+        | "/api/storage/manifests"
+        | "/api/users"
+        | "/api/network/topology" => "GET",
+        "/api/admin/users/role"
+        | "/api/admin/users/status"
+        | "/api/auth/challenge"
+        | "/api/auth/login"
+        | "/api/auth/logout"
+        | "/api/call/signal"
+        | "/api/channels/create"
+        | "/api/channels/publish"
+        | "/api/channels/subscribe"
+        | "/api/connect"
+        | "/api/federation/generate"
+        | "/api/federation/import"
+        | "/api/groups/create"
+        | "/api/groups/send"
+        | "/api/identity/peers/sync"
+        | "/api/messenger/send"
+        | "/api/onebank/wallet/send"
+        | "/api/resources/admit"
+        | "/api/sites/publish"
+        | "/api/storage/manifests/replicate"
+        | "/api/storage/push"
+        | "/api/storage/put"
+        | "/api/store/install"
+        | "/api/users/register" => "POST",
+        "/api/identity/announcement"
+        | "/api/network/control"
+        | "/api/onebank/contribution"
+        | "/api/onebank/exchange/offers"
+        | "/api/resources/limits" => "GET, POST",
         // Parameterized routes: `/api/users/<awe-id>` is read-only
         // and `/api/sites/<domain>` reads or unpublishes. Their
         // exact siblings above already returned, so the prefix
@@ -3426,12 +3467,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         if method != "GET" {
             let allow = allowed_methods_for_path(&format!("/site/{id}"));
             let response = if method == "OPTIONS" {
-                http_response_with_allow(
-                    "204 No Content",
-                    "text/plain; charset=utf-8",
-                    "",
-                    allow,
-                )
+                http_response_with_allow("204 No Content", "text/plain; charset=utf-8", "", allow)
             } else {
                 method_not_allowed_response(allow)
             };
@@ -5327,6 +5363,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                     let mut failed = Vec::new();
                                     let transfer_limit = Arc::new(tokio::sync::Semaphore::new(32));
                                     // (confirmed, unconfirmed, issue, confirmed_placement)
+                                    #[allow(clippy::type_complexity)]
                                     let mut remote_jobs: tokio::task::JoinSet<Result<(usize, usize, Option<serde_json::Value>, Option<serde_json::Value>), String>> = tokio::task::JoinSet::new();
 
                                     for (index, shard) in shards.into_iter().enumerate() {
@@ -6178,7 +6215,6 @@ fn data_dir_for_api() -> String {
     }
 }
 
-
 /// A storage file_id is exactly 32 bytes hex-encoded. Anything else
 /// (path separators, `..`, wrong length) must never name a manifest file.
 fn valid_storage_file_id(file_id: &str) -> bool {
@@ -6219,7 +6255,10 @@ fn storage_manifest_export(manifest_dir: &Path) -> serde_json::Value {
     let mut manifests = Vec::new();
     let mut invalid = 0usize;
     for name in &names {
-        let stem = name.strip_suffix(".json").unwrap_or(name).to_ascii_lowercase();
+        let stem = name
+            .strip_suffix(".json")
+            .unwrap_or(name)
+            .to_ascii_lowercase();
         let parsed = fs::metadata(manifest_dir.join(name))
             .ok()
             .filter(|meta| meta.len() <= STORAGE_MANIFEST_MAX_BYTES)
@@ -6821,6 +6860,7 @@ const GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS: i64 = 600;
 /// fast tick does not re-log them every few seconds; the
 /// periodic full refresh retries them in case the policy was
 /// raised meanwhile.
+#[allow(clippy::type_complexity)]
 fn gossip_payloads(
     planned: &[serde_json::Value],
     runtime_policy: &NetworkPolicy,
@@ -6828,8 +6868,7 @@ fn gossip_payloads(
     let mut payloads: Vec<(Vec<u8>, Vec<String>)> = Vec::new();
     let mut skipped_keys: Vec<String> = Vec::new();
     let mut chunk: Vec<serde_json::Value> = Vec::new();
-    let flush = |chunk: &mut Vec<serde_json::Value>,
-                 payloads: &mut Vec<(Vec<u8>, Vec<String>)>| {
+    let flush = |chunk: &mut Vec<serde_json::Value>, payloads: &mut Vec<(Vec<u8>, Vec<String>)>| {
         if chunk.is_empty() {
             return;
         }
@@ -6915,9 +6954,12 @@ async fn peer_gossip_cycle(
         return;
     }
     let now = now_unix() as i64;
-    let own_fresh = relay_state.own_announcement.as_ref().is_some_and(|(_, built_at)| {
-        now >= *built_at && now - *built_at < GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS
-    });
+    let own_fresh = relay_state
+        .own_announcement
+        .as_ref()
+        .is_some_and(|(_, built_at)| {
+            now >= *built_at && now - *built_at < GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS
+        });
     if !own_fresh {
         match peer_identity::build_announcement(
             &node.identity,
@@ -6931,14 +6973,16 @@ async fn peer_gossip_cycle(
                 // Fall back to the cached copy only while it is
                 // still unexpired; otherwise fail this tick closed
                 // rather than relaying peers without ourselves.
-                let cached_valid = relay_state.own_announcement.as_ref().is_some_and(
-                    |(cached, _)| {
-                        cached
-                            .get("expiresAtEpoch")
-                            .and_then(|v| v.as_i64())
-                            .is_some_and(|expires| expires > now)
-                    },
-                );
+                let cached_valid =
+                    relay_state
+                        .own_announcement
+                        .as_ref()
+                        .is_some_and(|(cached, _)| {
+                            cached
+                                .get("expiresAtEpoch")
+                                .and_then(|v| v.as_i64())
+                                .is_some_and(|expires| expires > now)
+                        });
                 if !cached_valid {
                     relay_state.own_announcement = None;
                     return;
@@ -7314,6 +7358,7 @@ fn repair_manifest_window(
     paths
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn autonomous_repair_cycle(
     node: &Node,
     storage: &LocalNodeStore,
@@ -7332,10 +7377,8 @@ async fn autonomous_repair_cycle(
     let Ok(entries) = fs::read_dir(&manifest_dir) else {
         return;
     };
-    let manifest_paths = repair_manifest_window(
-        entries.flatten().map(|entry| entry.path()).collect(),
-        cycle,
-    );
+    let manifest_paths =
+        repair_manifest_window(entries.flatten().map(|entry| entry.path()).collect(), cycle);
     let mut budget = RepairBudget::new();
 
     let peers = node.peers().await;
@@ -11076,10 +11119,8 @@ mod site_cleanup_pending_tests {
     fn storage_manifest_export_is_real_bounded_and_honest() {
         use serde_json::json;
         use std::fs;
-        let dir = std::env::temp_dir().join(format!(
-            "awenet-manifest-export-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("awenet-manifest-export-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // Missing directory: honest empty export.
         let empty = super::storage_manifest_export(&dir);
@@ -11118,7 +11159,6 @@ mod site_cleanup_pending_tests {
         assert_eq!(export["manifests"][0]["placements_confirmed"], 1);
         let _ = fs::remove_dir_all(&dir);
     }
-
 }
 
 #[cfg(test)]
@@ -11375,7 +11415,7 @@ mod pending_bounds_tests {
     fn pending_caps_are_finite_and_shards_tighter_than_acks() {
         assert_eq!(MAX_PENDING_ACKS, 4096);
         assert_eq!(MAX_PENDING_SHARDS, 256);
-        assert!(MAX_PENDING_SHARDS < MAX_PENDING_ACKS);
+        const { assert!(MAX_PENDING_SHARDS < MAX_PENDING_ACKS) };
     }
 
     fn push_tracker() -> super::PendingStorageTrackerState {
@@ -11481,13 +11521,21 @@ mod pending_bounds_tests {
         peers.insert("peer-a".to_string(), [1u8; 32]);
         peers.insert("peer-b".to_string(), [2u8; 32]);
         let nodes: Vec<String> = ["local", "peer-b", "peer-a", "peer-b", "ghost", "local"]
-            .iter().map(|n| n.to_string()).collect();
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
         let targets = super::manifest_replication_targets(&nodes, "local", &peers);
-        assert_eq!(targets, vec![("peer-b".to_string(), [2u8; 32]),
-                                  ("peer-a".to_string(), [1u8; 32])]);
+        assert_eq!(
+            targets,
+            vec![
+                ("peer-b".to_string(), [2u8; 32]),
+                ("peer-a".to_string(), [1u8; 32])
+            ]
+        );
         // Local-only plan: no targets, no invented replication.
-        assert!(super::manifest_replication_targets(
-            &["local".to_string()], "local", &peers).is_empty());
+        assert!(
+            super::manifest_replication_targets(&["local".to_string()], "local", &peers).is_empty()
+        );
     }
 
     #[test]
@@ -11800,7 +11848,6 @@ mod pending_bounds_tests {
         assert!(body.contains("ram_mb"));
     }
 
-
     #[test]
     fn random_object_id_is_prefixed_hex_or_none() {
         // Entropy failure yields None (callers 503), never a panic or a
@@ -11820,11 +11867,26 @@ mod allowed_methods_tests {
     #[test]
     fn known_routes_name_their_methods() {
         assert_eq!(allowed_methods_for_path("/api/connect"), Some("POST"));
-        assert_eq!(allowed_methods_for_path("/api/security/passkeys"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/identity/gossip/metrics"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/resources/limits"), Some("GET, POST"));
-        assert_eq!(allowed_methods_for_path("/api/network/topology"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/network/control"), Some("GET, POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/security/passkeys"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/identity/gossip/metrics"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/resources/limits"),
+            Some("GET, POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/network/topology"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/network/control"),
+            Some("GET, POST")
+        );
     }
 
     #[test]
@@ -11835,7 +11897,10 @@ mod allowed_methods_tests {
             Some("GET, DELETE")
         );
         // Exact siblings win over the parameterized prefixes.
-        assert_eq!(allowed_methods_for_path("/api/users/register"), Some("POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/users/register"),
+            Some("POST")
+        );
         assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
     }
 
@@ -11874,10 +11939,7 @@ mod allowed_methods_tests {
         assert_eq!(allowed_methods_for_path("/api/sitesXYZ"), None);
         // The sites sibling was already excluded in dispatch;
         // lock its table answer to the same POST-only shape.
-        assert_eq!(
-            allowed_methods_for_path("/api/sites/publish"),
-            Some("POST")
-        );
+        assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
         assert!(!super::known_route_accepts_method(
             "GET",
             "/api/sites/publish"
@@ -11910,13 +11972,19 @@ mod allowed_methods_tests {
     #[test]
     fn options_on_known_routes_is_204_with_real_allow_and_no_body() {
         let response = String::from_utf8(super::options_response("/api/connect").unwrap()).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: POST\r\n"), "{response}");
         assert!(response.contains("\r\nContent-Length: 0\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n"), "{response}");
         let response =
             String::from_utf8(super::options_response("/api/sites/example.awe").unwrap()).unwrap();
-        assert!(response.contains("\r\nAllow: GET, DELETE\r\n"), "{response}");
+        assert!(
+            response.contains("\r\nAllow: GET, DELETE\r\n"),
+            "{response}"
+        );
         // Exact siblings keep their own methods, not the prefix's.
         let response =
             String::from_utf8(super::options_response("/api/users/register").unwrap()).unwrap();
@@ -11933,16 +12001,33 @@ mod allowed_methods_tests {
     #[test]
     fn static_and_unrestricted_routes_are_get_only() {
         for path in [
-            "/", "/index.html", "/style.css", "/app.js", "/vendor/qrcode.js",
-            "/api/node", "/api/policy", "/api/status", "/api/federation",
-            "/api/health", "/api/call/signals", "/api/groups", "/api/channels",
-            "/api/messenger", "/api/store/catalog", "/api/security",
-            "/api/storage/get", "/api/storage/health", "/api/storage",
+            "/",
+            "/index.html",
+            "/style.css",
+            "/app.js",
+            "/vendor/qrcode.js",
+            "/api/node",
+            "/api/policy",
+            "/api/status",
+            "/api/federation",
+            "/api/health",
+            "/api/call/signals",
+            "/api/groups",
+            "/api/channels",
+            "/api/messenger",
+            "/api/store/catalog",
+            "/api/security",
+            "/api/storage/get",
+            "/api/storage/health",
+            "/api/storage",
         ] {
             assert_eq!(allowed_methods_for_path(path), Some("GET"), "{path}");
         }
         let response = String::from_utf8(super::options_response("/").unwrap()).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n"), "{response}");
     }
@@ -11951,8 +12036,14 @@ mod allowed_methods_tests {
     fn economy_prefix_routes_name_their_real_methods() {
         assert_eq!(allowed_methods_for_path("/api/onecoin/price"), Some("GET"));
         assert_eq!(allowed_methods_for_path("/api/i18n/messages"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/awenetwork/tasks"), Some("GET, POST"));
-        assert_eq!(allowed_methods_for_path("/api/awenetwork/task/7"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/tasks"),
+            Some("GET, POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/task/7"),
+            Some("GET")
+        );
         assert_eq!(
             allowed_methods_for_path("/api/awenetwork/task/7/accept"),
             Some("POST")
@@ -11961,13 +12052,19 @@ mod allowed_methods_tests {
             allowed_methods_for_path("/api/founder/passkey/register/options"),
             Some("POST")
         );
-        assert_eq!(allowed_methods_for_path("/api/storefront/orders"), Some("GET, POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/storefront/orders"),
+            Some("GET, POST")
+        );
         assert_eq!(
             allowed_methods_for_path("/api/storefront/orders/3/confirm"),
             Some("POST")
         );
         assert_eq!(allowed_methods_for_path("/api/verifier/net"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/verifier/reports"), Some("POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/verifier/reports"),
+            Some("POST")
+        );
         // Prefix lookalikes and unknown economy paths stay unknown.
         assert_eq!(allowed_methods_for_path("/api/awenetworkXYZ"), None);
         assert_eq!(allowed_methods_for_path("/api/founder/nope"), None);
@@ -11989,7 +12086,10 @@ mod allowed_methods_tests {
         );
         let response =
             String::from_utf8(super::options_response("/api/onecoin/price/").unwrap()).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
         // Non-canonical forms dispatch nowhere, so they earn no
         // Allow entry and OPTIONS falls through to the plain 404
@@ -12054,14 +12154,15 @@ mod allowed_methods_tests {
         // the POST-only exact sibling is never claimed by the
         // parameterized GET/DELETE domain route.
         assert!(!super::is_site_domain_path("/api/sites/publish"));
-        assert_eq!(
-            allowed_methods_for_path("/api/sites/publish"),
-            Some("POST")
-        );
+        assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
         // Real domains keep their existing shape, empty suffix
         // and trailing-slash publish form included, and prefix
         // lookalikes without the slash stay unknown routes.
-        for path in ["/api/sites/example.awe", "/api/sites/", "/api/sites/publish/"] {
+        for path in [
+            "/api/sites/example.awe",
+            "/api/sites/",
+            "/api/sites/publish/",
+        ] {
             assert!(super::is_site_domain_path(path), "{path}");
             assert_eq!(
                 allowed_methods_for_path(path),
@@ -12097,10 +12198,7 @@ mod allowed_methods_tests {
             "/api/storefront/products/3/update/",
             "/api/storefront/products/3/deactivate",
         ] {
-            assert!(
-                super::is_storefront_product_mutation_path(path),
-                "{path}"
-            );
+            assert!(super::is_storefront_product_mutation_path(path), "{path}");
         }
         // Lookalike siblings glued to the prefix, read-only
         // shapes, and unknown subpaths announce nothing: the
@@ -12122,10 +12220,7 @@ mod allowed_methods_tests {
             "/api/storefront/products/3/update/extra",
             "/api/storefront/orders",
         ] {
-            assert!(
-                !super::is_storefront_product_mutation_path(path),
-                "{path}"
-            );
+            assert!(!super::is_storefront_product_mutation_path(path), "{path}");
         }
     }
 
@@ -12138,11 +12233,17 @@ mod allowed_methods_tests {
             Some("POST"),
         );
         let stripped = String::from_utf8(super::strip_http_body(full)).unwrap();
-        assert!(stripped.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"), "{stripped}");
+        assert!(
+            stripped.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+            "{stripped}"
+        );
         assert!(stripped.contains("\r\nAllow: POST\r\n"), "{stripped}");
         // Content-Length still names the GET body's length (16),
         // even though no body bytes follow the header terminator.
-        assert!(stripped.contains("\r\nContent-Length: 16\r\n"), "{stripped}");
+        assert!(
+            stripped.contains("\r\nContent-Length: 16\r\n"),
+            "{stripped}"
+        );
         assert!(stripped.ends_with("\r\n\r\n"), "{stripped}");
         assert!(!stripped.contains("allow"), "{stripped}");
     }
@@ -12167,10 +12268,14 @@ mod allowed_methods_tests {
         ] {
             assert_eq!(allowed_methods_for_path(&path), Some("GET"), "{path}");
         }
-        let response =
-            String::from_utf8(super::options_response(&format!("/site/{site}/index.html")).unwrap())
-                .unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        let response = String::from_utf8(
+            super::options_response(&format!("/site/{site}/index.html")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n"), "{response}");
         // The 405 for a wrong method names GET in both the header

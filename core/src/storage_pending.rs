@@ -27,7 +27,7 @@
 
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use thiserror::Error;
 
 /// Maximum concurrent outstanding requests. Bounded by design so a faulty or
@@ -203,7 +203,7 @@ impl PendingStorageTracker {
         }
         for _ in 0..REQUEST_ID_ATTEMPTS {
             let id = RequestId::generate()?;
-            if !self.pending.contains_key(&id.0) {
+            if let Entry::Vacant(entry) = self.pending.entry(id.0) {
                 let request = PendingStorageRequest {
                     request_id: id,
                     expected_peer: expected_peer.to_string(),
@@ -215,7 +215,7 @@ impl PendingStorageTracker {
                     deadline_tick: now_tick.saturating_add(ttl_ticks),
                     state: PendingState::Waiting,
                 };
-                self.pending.insert(id.0, request.clone());
+                entry.insert(request.clone());
                 return Ok(request);
             }
         }

@@ -216,9 +216,9 @@ mod tests {
         // stream 206 existed) also migrates.
         let previous_default_path = root.join("previous-default-policy.json");
         let mut previous_default = NetworkPolicy::default();
-        previous_default.allowed_streams.retain(|stream| {
-            *stream != crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM
-        });
+        previous_default
+            .allowed_streams
+            .retain(|stream| *stream != crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM);
         save(&previous_default, &previous_default_path).unwrap();
         let migrated_gossip = load_or_create(&previous_default_path).unwrap();
         assert!(migrated_gossip.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
