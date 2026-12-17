@@ -2,8 +2,8 @@ mod economy_api;
 mod native_ui;
 use anyhow::{Context, Result};
 use awep2p_core::data_plane::{
-    StorageManifestTransfer, StorageShardAck, StorageShardRequest, StorageShardTransfer,
-    STORAGE_STREAM,
+    ManifestAckStatus, StorageManifestAck, StorageManifestTransfer, StorageShardAck,
+    StorageShardRequest, StorageShardTransfer, MAX_MANIFEST_ACK_REASON_BYTES, STORAGE_STREAM,
 };
 use awep2p_core::diagnostics::{NodeDiagnostics, NodeMetrics};
 use awep2p_core::federation::{
@@ -27,6 +27,7 @@ use awep2p_core::onebank::{classify_tier, ResourceContribution};
 use awep2p_core::onecoin::{OnecoinLedger, OnecoinTransaction, ATOMS_PER_COIN};
 use awep2p_core::onecoin_consensus_runtime::{OnecoinConsensusRuntime, ONECOIN_CONSENSUS_STREAM};
 use awep2p_core::passkey_store;
+use awep2p_core::peer_identity::{self, PEER_IDENTITY_GOSSIP_STREAM};
 use awep2p_core::policy::{self, NetworkPolicy};
 use awep2p_core::random_id::random_hex_id;
 use awep2p_core::reputation::NodeReputation;
@@ -87,6 +88,228 @@ type StorageState = Arc<LocalNodeStore>;
 /// entries nobody consumes can expire instead of leaking bounded capacity.
 type PendingAcks = Arc<Mutex<BTreeMap<[u8; 16], (u64, (String, StorageShardAck))>>>;
 type PendingShards = Arc<Mutex<BTreeMap<[u8; 16], (u64, StorageShardTransfer)>>>;
+
+/// Correlation key for one manifest-replication ACK wait: the peer expected
+/// to acknowledge, the file, and the blake3 hash of the exact manifest
+/// bytes sent (all hex). Binding to the manifest hash means an ACK for a
+/// different copy of the manifest can never confirm this send.
+type ManifestAckKey = (String, String, String);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ManifestAckWait {
+    /// Registered before sending; no ACK from the peer yet.
+    Waiting,
+    /// The peer's validated ACK, kept until expiry so concurrent waiters
+    /// for the same peer/file/manifest all observe the same answer.
+    Answered(StorageManifestAck),
+}
+
+type PendingManifestAcks = Arc<Mutex<BTreeMap<ManifestAckKey, (u64, ManifestAckWait)>>>;
+
+/// Manifest ACK waits are created only by a local replicate request (never
+/// by inbound frames), so a tight bound is plenty; inbound ACKs that match
+/// no waiting entry are dropped instead of occupying capacity.
+const MAX_PENDING_MANIFEST_ACKS: usize = 256;
+
+/// How long the replicate endpoint waits for the peer's manifest ACK after
+/// the transport accepts the frame, matching the shard-ACK wait. On
+/// timeout the delivery is reported unconfirmed, never as stored.
+const MANIFEST_ACK_TIMEOUT_SECS: u64 = 5;
+
+fn manifest_ack_key(
+    peer_id: &[u8; 32],
+    file_id: &[u8; 32],
+    manifest_hash: &[u8; 32],
+) -> ManifestAckKey {
+    (
+        hex::encode(peer_id),
+        hex::encode(file_id),
+        hex::encode(manifest_hash),
+    )
+}
+
+/// Register (or join) the ACK wait for one manifest replication before the
+/// frame is sent, so a fast ACK cannot arrive before anyone is waiting.
+/// A stale answered entry from an earlier replication of the same manifest
+/// is replaced: confirmation must come from an ACK to this send. Returns
+/// false when the bounded map is full, in which case the caller still
+/// sends but must report the delivery unconfirmed.
+fn register_manifest_ack_wait(
+    pending: &mut BTreeMap<ManifestAckKey, (u64, ManifestAckWait)>,
+    key: ManifestAckKey,
+    now_unix: u64,
+) -> bool {
+    // Same expiry rule as prune_expired_pending, inlined because that
+    // helper is keyed by request ID.
+    pending.retain(|_, (inserted_at, _)| {
+        now_unix.saturating_sub(*inserted_at) <= PENDING_RESPONSE_TTL_SECS
+    });
+    match pending.get(&key) {
+        Some((_, ManifestAckWait::Waiting)) => true,
+        Some((_, ManifestAckWait::Answered(_))) => {
+            pending.insert(key, (now_unix, ManifestAckWait::Waiting));
+            true
+        }
+        None if pending.len() < MAX_PENDING_MANIFEST_ACKS => {
+            pending.insert(key, (now_unix, ManifestAckWait::Waiting));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Record an inbound manifest ACK. Only an ACK that verifies, whose claimed
+/// sender is the transport-authenticated sender, and that matches a
+/// currently waiting replication is stored; anything else (unknown,
+/// wrong-peer, wrong-manifest, duplicate after answering) is dropped so
+/// peers cannot fill the bounded map or overwrite a waiter's answer.
+fn record_manifest_ack(
+    pending: &mut BTreeMap<ManifestAckKey, (u64, ManifestAckWait)>,
+    ack: StorageManifestAck,
+    transport_sender: &[u8; 32],
+    now_unix: u64,
+) -> bool {
+    if ack.verify().is_err() || ack.sender != *transport_sender {
+        return false;
+    }
+    let key = manifest_ack_key(transport_sender, &ack.file_id, &ack.manifest_hash);
+    match pending.get_mut(&key) {
+        Some(entry @ (_, ManifestAckWait::Waiting)) => {
+            *entry = (now_unix, ManifestAckWait::Answered(ack));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The peer's ACK for a registered wait, once it has arrived.
+fn manifest_ack_answer(
+    pending: &BTreeMap<ManifestAckKey, (u64, ManifestAckWait)>,
+    key: &ManifestAckKey,
+) -> Option<StorageManifestAck> {
+    match pending.get(key) {
+        Some((_, ManifestAckWait::Answered(ack))) => Some(ack.clone()),
+        _ => None,
+    }
+}
+
+/// Await the peer's manifest ACK with a bounded timeout, polling like the
+/// shard-ACK consumers. `None` on timeout: the caller must report the
+/// delivery unconfirmed (the peer may be an older node that never ACKs,
+/// may have dropped the frame, or may simply be slow).
+async fn wait_for_manifest_ack(
+    pending: &PendingManifestAcks,
+    key: &ManifestAckKey,
+    timeout: std::time::Duration,
+) -> Option<StorageManifestAck> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Ok(pending) = pending.lock() {
+            if let Some(ack) = manifest_ack_answer(&pending, key) {
+                return Some(ack);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+
+/// Distinct remote placement nodes a manifest should be auto-replicated
+/// to after `/api/storage/put`: every non-local node named in the shard
+/// placement plan that is still a known peer, deduplicated in plan
+/// order. Unknown or local nodes are skipped, never invented.
+fn manifest_replication_targets(
+    placement_nodes: &[String],
+    local_id: &str,
+    peer_ids: &std::collections::BTreeMap<String, [u8; 32]>,
+) -> Vec<(String, [u8; 32])> {
+    let mut targets: Vec<(String, [u8; 32])> = Vec::new();
+    for node in placement_nodes {
+        if node == local_id || targets.iter().any(|(name, _)| name == node) {
+            continue;
+        }
+        if let Some(peer_id) = peer_ids.get(node) {
+            targets.push((node.clone(), *peer_id));
+        }
+    }
+    targets
+}
+
+/// Send one manifest to one peer and await its bound ACK. The returned
+/// JSON is honest by construction: `confirmed:true` only for an
+/// accepted/already_present ACK from the transport-authenticated peer
+/// within the bounded wait; rejection, timeout, a full ACK-wait map and
+/// transport failure all report `confirmed:false` with the reason.
+async fn replicate_manifest_to_peer(
+    node: &Node,
+    pending_manifest_acks: &PendingManifestAcks,
+    peer_id: [u8; 32],
+    file_id: [u8; 32],
+    manifest_json: String,
+) -> serde_json::Value {
+    let recipient = hex::encode(peer_id);
+    let transfer = StorageManifestTransfer::new(
+        *node.identity.public.awe_id.as_bytes(),
+        file_id,
+        manifest_json,
+    );
+    if let Err(error) = transfer.verify() {
+        return serde_json::json!({"recipient": recipient, "status": "error",
+            "confirmed": false, "error": error});
+    }
+    let manifest_hash = *blake3::hash(transfer.manifest_json.as_bytes()).as_bytes();
+    let ack_key = manifest_ack_key(&peer_id, &file_id, &manifest_hash);
+    let registered = pending_manifest_acks
+        .lock()
+        .map(|mut pending| register_manifest_ack_wait(&mut pending, ack_key.clone(), now_unix()))
+        .unwrap_or(false);
+    let bytes = match serde_json::to_vec(&transfer) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return serde_json::json!({"recipient": recipient, "status": "error",
+                "confirmed": false, "error": error.to_string()});
+        }
+    };
+    match node.send_to_peer(&peer_id, STORAGE_STREAM, bytes).await {
+        Err(error) => serde_json::json!({"recipient": recipient, "status": "error",
+            "confirmed": false, "error": error.to_string()}),
+        Ok(rtt) => {
+            let ack = if registered {
+                wait_for_manifest_ack(
+                    pending_manifest_acks,
+                    &ack_key,
+                    std::time::Duration::from_secs(MANIFEST_ACK_TIMEOUT_SECS),
+                )
+                .await
+            } else {
+                None
+            };
+            match ack {
+                Some(ack) if ack.is_confirmation() => {
+                    let ack_status = match ack.status {
+                        ManifestAckStatus::Accepted => "accepted",
+                        ManifestAckStatus::AlreadyPresent => "already_present",
+                        ManifestAckStatus::Rejected => "rejected",
+                    };
+                    serde_json::json!({"recipient": recipient, "status": "sent",
+                        "confirmed": true, "ack_status": ack_status,
+                        "rtt_ms": rtt.as_millis()})
+                }
+                Some(ack) => serde_json::json!({"recipient": recipient,
+                    "status": "rejected", "confirmed": false,
+                    "ack_status": "rejected", "ack_reason": ack.reason,
+                    "rtt_ms": rtt.as_millis()}),
+                None => serde_json::json!({"recipient": recipient, "status": "sent",
+                    "confirmed": false,
+                    "ack_status": if registered { "timeout" } else { "unavailable" },
+                    "rtt_ms": rtt.as_millis()}),
+            }
+        }
+    }
+}
 
 /// Hard bounds for the dispatcher's response-correlation maps. ACK frames are
 /// small, so they share the pending-storage tracker's 4096-request ceiling.
@@ -411,6 +634,12 @@ type NetworkControlReadyState = Arc<AtomicBool>;
 type NetworkControlSyncAcks = Arc<Mutex<network_control_sync::SnapshotAckTracker>>;
 type UserRegistrySyncAcks = Arc<Mutex<network_control_sync::SnapshotAckTracker>>;
 type HostState = Arc<Mutex<AweHost>>;
+type PeerIdentityState = Arc<Mutex<awep2p_core::peer_identity::PeerIdentityRegistry>>;
+/// Shared stream-206 gossip delta tracker: the relay loop plans
+/// and records sends, the inbound dispatcher settles receiver
+/// acks against it. Locks are held only for tracker bookkeeping,
+/// never across a network send.
+type PeerGossipTrackerState = Arc<Mutex<peer_identity::GossipRelayTracker>>;
 
 fn peer_admission_enforcement_enabled() -> bool {
     env::var("AWE_REQUIRE_ADMITTED_PEERS")
@@ -1424,6 +1653,7 @@ struct UiState {
     storage: StorageState,
     pending_acks: PendingAcks,
     pending_shards: PendingShards,
+    pending_manifest_acks: PendingManifestAcks,
     storage_tracker: PendingStorageTrackerState,
     policy_state: PolicyState,
     community: CommunityState,
@@ -1448,6 +1678,8 @@ struct UiState {
     verifier_net_path: PathBuf,
     marketplace_catalog: economy_api::RemoteCatalogState,
     host: HostState,
+    peer_identities: PeerIdentityState,
+    peer_gossip_tracker: PeerGossipTrackerState,
     ui_address: String,
 }
 
@@ -1587,7 +1819,21 @@ fn build_node_admission_proof(
 }
 
 fn http_response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
-    format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes()
+    http_response_with_allow(status, content_type, body, None)
+}
+
+/// Same as `http_response`, plus the RFC 9110 `Allow` header that a
+/// 405 response MUST carry naming the methods the route accepts.
+/// `allow` comes only from the static `allowed_methods_for_path`
+/// table, never from request input, so it cannot inject headers.
+fn http_response_with_allow(
+    status: &str,
+    content_type: &str,
+    body: &str,
+    allow: Option<&str>,
+) -> Vec<u8> {
+    let allow_header = allow.map(|a| format!("Allow: {a}\r\n")).unwrap_or_default();
+    format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{allow_header}X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes()
 }
 fn http_response_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
     let mut response=format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",body.len()).into_bytes();
@@ -1595,19 +1841,36 @@ fn http_response_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8>
     response
 }
 
+/// Drop the body of a fully built response, keeping every header
+/// (including the Content-Length the equivalent GET would send).
+/// This is how HEAD answers: GET's status and headers, no body
+/// (RFC 9110 section 9.3.2). Responses built here always contain
+/// the header terminator; if it is missing the bytes pass through
+/// unchanged rather than being truncated blindly.
+fn strip_http_body(response: Vec<u8>) -> Vec<u8> {
+    match response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+    {
+        Some(end) => response[..end + 4].to_vec(),
+        None => response,
+    }
+}
+
 async fn write_json_error(
     stream: &mut tokio::net::TcpStream,
+    head_request: bool,
     status: &str,
     message: &str,
 ) -> Result<()> {
     let body = serde_json::json!({"status":"error","error":message}).to_string();
-    stream
-        .write_all(&http_response(
-            status,
-            "application/json; charset=utf-8",
-            &body,
-        ))
-        .await?;
+    let response = http_response(status, "application/json; charset=utf-8", &body);
+    let response = if head_request {
+        strip_http_body(response)
+    } else {
+        response
+    };
+    stream.write_all(&response).await?;
     stream.shutdown().await?;
     Ok(())
 }
@@ -1698,11 +1961,16 @@ fn site_path_matches(id: &str, path: &str) -> bool {
         && lower != "/site"
         && !lower.starts_with("/site/")
 }
-/// Hosted sites receive a dedicated origin that can GET only that site's files.
+/// Hosted sites receive a dedicated origin limited to that site's
+/// files. This gate checks origin and path only; method honesty is
+/// enforced in `serve_ui` dispatch (GET/HEAD serve, OPTIONS answers
+/// 204 + Allow, anything else is an honest 405), so a wrong method
+/// on the site's own path is a 405 rather than an origin 403. The
+/// API and other sites' namespaces stay 403 for every method.
 fn local_request_allowed(request: &str) -> bool {
     let line = request.lines().next().unwrap_or("");
     let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or("");
+    let _method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("/");
     let path = target.split('?').next().unwrap_or("/");
     let mut host = None;
@@ -1726,7 +1994,7 @@ fn local_request_allowed(request: &str) -> bool {
     }
     let Some(host) = host else { return false };
     if let Some(id) = site_host_id(host) {
-        if !method.eq_ignore_ascii_case("GET") || !site_path_matches(&id, path) {
+        if !site_path_matches(&id, path) {
             return false;
         }
         return origin
@@ -2797,6 +3065,236 @@ fn user_registry_required_route(method: &str, path: &str) -> bool {
         || (path == "/api/network/control" && method == "POST")
 }
 
+/// JSON for `GET /api/identity/gossip/metrics`: the live gossip relay
+/// counters/backlog from the shared tracker (the same Arc the relay
+/// loop sends against and the dispatcher settles acks into). Pure
+/// snapshot — reading it settles, expires, and prunes nothing.
+/// Counters are cumulative for this process run only; a restart
+/// resets them with the delta state, so they never claim delivery
+/// across restarts. `ack_keys_unmatched_total` counts acked keys
+/// that settled nothing (never sent to that peer, already settled,
+/// duplicate, or untracked peer).
+fn gossip_metrics_json(
+    tracker: &peer_identity::GossipRelayTracker,
+    now_epoch: i64,
+) -> serde_json::Value {
+    let m = tracker.metrics(now_epoch);
+    serde_json::json!({
+        "status": "ok",
+        "scope": "this_process_run",
+        "peers_tracked": m.peers_tracked,
+        "keys_pending": m.keys_pending,
+        "keys_delivered": m.keys_delivered,
+        "keys_skipped": m.keys_skipped,
+        "peers_in_backoff": m.peers_in_backoff,
+        "sent_keys_total": m.sent_keys_total,
+        "ack_keys_settled_total": m.ack_keys_settled_total,
+        "ack_keys_unmatched_total": m.ack_keys_unmatched_total,
+        "skipped_keys_total": m.skipped_keys_total,
+        "send_failures_total": m.send_failures_total,
+    })
+}
+
+
+/// A known site-host path: `/site/<64-hex site id>` optionally
+/// followed by `/...`. Anything else under `/site/` (short or
+/// non-hex id, extra characters glued to the id) is not a known
+/// route, so it earns no Allow entry and keeps the existing
+/// invalid-id 400 / unknown-path 404 handling.
+fn is_site_host_path(path: &str) -> bool {
+    let Some(route) = path.strip_prefix("/site/") else {
+        return false;
+    };
+    let id = route.split('/').next().unwrap_or("");
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The parameterized user lookup `/api/users/<awe-id>`, shared by
+/// dispatch and the allowed-methods table so they cannot drift.
+/// The exact sibling `/api/users/register` is POST-only and is
+/// not a lookup: without this exclusion `GET /api/users/register`
+/// fell into the lookup arm and answered 400 `invalid_awe_id`
+/// while OPTIONS advertised Allow: POST and DELETE got the honest
+/// 405. (The sites prefix already excluded its exact sibling
+/// `/api/sites/publish` the same way.) Other suffixes, including
+/// the empty one, keep their existing lookup handling.
+fn is_user_lookup_path(path: &str) -> bool {
+    path.starts_with("/api/users/") && path != "/api/users/register"
+}
+
+/// The parameterized site route `/api/sites/<domain>`, shared by
+/// dispatch and the allowed-methods table like
+/// `is_user_lookup_path` above. The exact sibling
+/// `/api/sites/publish` is POST-only and is not a domain: the
+/// exclusion used to be repeated inline in the two dispatch arms
+/// and left implicit (exact-match ordering) in the table, so the
+/// three claims could drift. Other suffixes, including the empty
+/// one and `publish/`, keep their existing domain handling.
+fn is_site_domain_path(path: &str) -> bool {
+    path.starts_with("/api/sites/") && path != "/api/sites/publish"
+}
+
+/// Whether a successful POST to `path` opened a founder verifier
+/// window that must be announced right away. The economy handler
+/// accepts trailing slashes on its routes, so the announce gate
+/// must accept the same forms the handler ran: it used to compare
+/// the raw target (query string included) for exact equality, so
+/// `POST /api/founder/verifier/window/` or `.../window?x=1`
+/// opened a real window that was never announced immediately —
+/// exactly the short-window case the immediate announce exists
+/// for. Callers pass the query-free `path`.
+fn is_founder_window_path(path: &str) -> bool {
+    path.trim_end_matches('/') == "/api/founder/verifier/window"
+}
+
+/// Whether a successful POST to `path` changed the storefront
+/// listing (create, update, or deactivate) and must be announced
+/// right away. Claimed on segment boundaries only, mirroring the
+/// economy handler's route shapes and its trailing-slash forms:
+/// the bare `starts_with("/api/storefront/products")` prefix it
+/// replaces also claimed lookalike siblings such as
+/// `/api/storefront/productsXYZ` (only the handler's 200 kept
+/// those from announcing). Callers pass the query-free `path`.
+fn is_storefront_product_mutation_path(path: &str) -> bool {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed == "/api/storefront/products" {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix("/api/storefront/products/") else {
+        return false;
+    };
+    let mut segments = rest.split('/');
+    matches!(
+        (segments.next(), segments.next(), segments.next()),
+        (Some(id), Some("update" | "deactivate"), None) if !id.is_empty()
+    )
+}
+
+/// Whether `serve_ui` dispatch hands `path` to the economy
+/// handler. The economy namespaces are claimed on a segment
+/// boundary only — the exact prefix or the prefix followed by
+/// `/` — so lookalike siblings (`/api/awenetworkXYZ`,
+/// `/api/founderXYZ/tasks`, ...) are not claimed by the prefix:
+/// the allowed-methods table already calls them unknown, and
+/// they now reach the same plain 404 (no Allow) as every other
+/// unknown path instead of the economy handler's
+/// unknown-endpoint answer. The price route keeps the
+/// trailing-slash form the economy handler accepts.
+fn is_economy_dispatch_path(path: &str) -> bool {
+    const PREFIXES: [&str; 5] = [
+        "/api/awenetwork",
+        "/api/founder",
+        "/api/storefront",
+        "/api/i18n",
+        "/api/verifier",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        path == *prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }) || path.trim_end_matches('/') == "/api/onecoin/price"
+}
+
+/// Allowed methods for API routes that only accept specific
+/// methods. Used to answer 405 (not 404) when a known route is
+/// called with the wrong method. Exact routes are matched first
+/// so `/api/users/register` (POST) and `/api/sites/publish`
+/// (POST) win over the parameterized prefixes below them.
+/// Keep in sync with the route match in `serve_ui`.
+fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
+    Some(match path {
+        // Static UI assets and the read-only status routes below
+        // used to answer every method with a 200 body. They are
+        // GET-only (HEAD routes as GET); naming them here makes
+        // OPTIONS answer 204 + Allow and wrong methods reach the
+        // honest 405 arm instead of running the handler.
+        "/" | "/index.html" | "/style.css" | "/app.js" | "/onecoin.js" | "/onecoin.css"
+        | "/economy.css" | "/awenetwork.js" | "/storefront.js" | "/founder.js"
+        | "/vendor/qrcode.js" | "/i18n.js" | "/api/node" | "/api/policy" | "/api/status"
+        | "/api/federation" | "/api/health" | "/api/call/signals" | "/api/groups"
+        | "/api/channels" | "/api/messenger" | "/api/store/catalog" | "/api/security"
+        | "/api/storage/get" | "/api/storage/health" | "/api/storage"
+        | "/api/admin/users" | "/api/auth/session" | "/api/identity/gossip/metrics"
+        | "/api/identity/peers" | "/api/identity/peers/export" | "/api/onebank/wallet"
+        | "/api/security/passkeys" | "/api/sites" | "/api/storage/manifests"
+        | "/api/users" | "/api/network/topology" => "GET",
+        "/api/admin/users/role" | "/api/admin/users/status" | "/api/auth/challenge"
+        | "/api/auth/login" | "/api/auth/logout" | "/api/call/signal"
+        | "/api/channels/create" | "/api/channels/publish" | "/api/channels/subscribe"
+        | "/api/connect" | "/api/federation/generate" | "/api/federation/import"
+        | "/api/groups/create" | "/api/groups/send" | "/api/identity/peers/sync"
+        | "/api/messenger/send" | "/api/onebank/wallet/send" | "/api/resources/admit"
+        | "/api/sites/publish" | "/api/storage/manifests/replicate" | "/api/storage/push"
+        | "/api/storage/put" | "/api/store/install" | "/api/users/register" => "POST",
+        "/api/identity/announcement" | "/api/network/control" | "/api/onebank/contribution"
+        | "/api/onebank/exchange/offers" | "/api/resources/limits" => "GET, POST",
+        // Parameterized routes: `/api/users/<awe-id>` is read-only
+        // and `/api/sites/<domain>` reads or unpublishes. Their
+        // exact siblings above already returned, so the prefix
+        // cannot shadow register/publish.
+        _ if is_user_lookup_path(path) => "GET",
+        _ if is_site_domain_path(path) => "GET, DELETE",
+        // Hosted site files are read-only: the main host redirects
+        // GET (HEAD routes as GET) to the site origin and the site
+        // origin serves GET. Naming the route here makes OPTIONS
+        // answer 204 + Allow and wrong methods reach the honest
+        // 405 arms in `serve_ui` instead of redirecting or serving.
+        _ if is_site_host_path(path) => "GET",
+        // Economy-prefix routes keep their own table next to the
+        // handler that owns them (economy_api::handle), so the
+        // Allow answer cannot drift from the real routing.
+        _ => return economy_api::allowed_methods_for_path(path),
+    })
+}
+
+/// OPTIONS answer for a known route: 204 with the real Allow
+/// header from the static table and no body. No handler runs and
+/// no state is touched, so this is honest even before bootstrap
+/// completes. Unknown paths return None and fall through to
+/// normal routing, where they stay 404 without an Allow header.
+fn options_response(path: &str) -> Option<Vec<u8>> {
+    let allow = allowed_methods_for_path(path)?;
+    Some(http_response_with_allow(
+        "204 No Content",
+        "text/plain; charset=utf-8",
+        "",
+        Some(allow),
+    ))
+}
+
+/// Honest 405 for a known route called with the wrong method:
+/// the Allow header and JSON field both come from the static
+/// `allowed_methods_for_path` table, never from request input.
+fn method_not_allowed_response(allow: Option<&str>) -> Vec<u8> {
+    let body = serde_json::json!({
+        "status": "error",
+        "error": "method_not_allowed",
+        "allow": allow,
+    })
+    .to_string();
+    http_response_with_allow(
+        "405 Method Not Allowed",
+        "application/json; charset=utf-8",
+        &body,
+        allow,
+    )
+}
+
+/// True only when `method` would actually run the handler for a
+/// known route. The bootstrap gates below use this so they block
+/// exactly the requests that need bootstrapped state: a wrong
+/// method on a known gated route falls through to the honest 405
+/// (HEAD already routes as GET, so HEAD on a POST-only gated
+/// route is a bodyless 405, not a 503), and an unknown path under
+/// a gated prefix (`/api/auth/nope`, `/api/admin/nope`) falls
+/// through to the same 404 it gets after bootstrap, instead of
+/// a 503 claiming bootstrap is what stands in its way.
+fn known_route_accepts_method(method: &str, path: &str) -> bool {
+    allowed_methods_for_path(path)
+        .is_some_and(|allow| allow.split(", ").any(|allowed| allowed == method))
+}
+
 async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<()> {
     let UiState {
         node,
@@ -2807,6 +3305,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         storage,
         pending_acks,
         pending_shards,
+        pending_manifest_acks,
         storage_tracker,
         policy_state,
         community,
@@ -2830,6 +3329,8 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         verifier_net,
         verifier_net_path,
         marketplace_catalog,
+        peer_identities,
+        peer_gossip_tracker,
         ui_address,
     } = state;
     let local_node_awe_id = node.identity.public.awe_id.to_hex();
@@ -2843,39 +3344,64 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             // Report the bound that rejected the request (400/408/413/431)
             // instead of silently dropping the connection.
             eprintln!("UI request rejected: {error}");
-            let _ = write_json_error(&mut stream, error.status(), error.message()).await;
+            let _ = write_json_error(&mut stream, false, error.status(), error.message()).await;
             return Ok(());
         }
     };
-    if !local_request_allowed(&request) {
-        stream
-            .write_all(&http_response(
-                "403 Forbidden",
-                "application/json; charset=utf-8",
-                r#"{"status":"error","error":"local_origin_not_allowed"}"#,
-            ))
-            .await?;
-        stream.shutdown().await?;
-        return Ok(());
-    }
     let request_line = request.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let target = parts.next().unwrap_or("/");
     let path = target.split('?').next().unwrap_or("/");
+    // HEAD is GET without a body (RFC 9110 section 9.3.2): route
+    // it as GET so it earns GET's real status and headers, then
+    // strip the body at every write below. HEAD on a POST-only
+    // route therefore reaches the same honest 405 as GET does.
+    let head_request = method == "HEAD";
+    let method = if head_request { "GET" } else { method };
+    if !local_request_allowed(&request) {
+        let response = http_response(
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            r#"{"status":"error","error":"local_origin_not_allowed"}"#,
+        );
+        let response = if head_request {
+            strip_http_body(response)
+        } else {
+            response
+        };
+        stream.write_all(&response).await?;
+        stream.shutdown().await?;
+        return Ok(());
+    }
+    // OPTIONS on a known API route is answered from the static
+    // table alone; unknown paths fall through and stay 404.
+    if method == "OPTIONS" {
+        if let Some(response) = options_response(path) {
+            stream.write_all(&response).await?;
+            stream.shutdown().await?;
+            return Ok(());
+        }
+    }
     if !network_control_ready.load(Ordering::Acquire)
         && (network_control_required_route(path) || user_registry_required_route(method, path))
+        && known_route_accepts_method(method, path)
     {
         return write_json_error(
             &mut stream,
+            head_request,
             "503 Service Unavailable",
             "network_control_bootstrap_pending",
         )
         .await;
     }
-    if !user_registry_ready.load(Ordering::Acquire) && user_registry_required_route(method, path) {
+    if !user_registry_ready.load(Ordering::Acquire)
+        && user_registry_required_route(method, path)
+        && known_route_accepts_method(method, path)
+    {
         return write_json_error(
             &mut stream,
+            head_request,
             "503 Service Unavailable",
             "user_registry_bootstrap_pending",
         )
@@ -2890,21 +3416,53 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         })
         .unwrap_or("");
     if let Some(id) = site_host_id(request_host) {
+        // Site files are GET-only (HEAD already routes as GET and
+        // strips the body below). OPTIONS on the scoped
+        // `/site/<id>/...` path was answered from the static table
+        // above; root-relative asset paths reach here instead, so
+        // answer OPTIONS and wrong methods honestly here too,
+        // deriving Allow from the table's site-host entry. No file
+        // is served for a non-GET method.
+        if method != "GET" {
+            let allow = allowed_methods_for_path(&format!("/site/{id}"));
+            let response = if method == "OPTIONS" {
+                http_response_with_allow(
+                    "204 No Content",
+                    "text/plain; charset=utf-8",
+                    "",
+                    allow,
+                )
+            } else {
+                method_not_allowed_response(allow)
+            };
+            stream.write_all(&response).await?;
+            stream.shutdown().await?;
+            return Ok(());
+        }
         let requested = match site_request_file_path(&id, path) {
             Some(path) => path,
             None => {
-                stream
-                    .write_all(&http_response(
-                        "400 Bad Request",
-                        "text/plain; charset=utf-8",
-                        "Invalid site path",
-                    ))
-                    .await?;
+                let response = http_response(
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    "Invalid site path",
+                );
+                let response = if head_request {
+                    strip_http_body(response)
+                } else {
+                    response
+                };
+                stream.write_all(&response).await?;
                 stream.shutdown().await?;
                 return Ok(());
             }
         };
         let response = site_file_response(&host, &id, &requested);
+        let response = if head_request {
+            strip_http_body(response)
+        } else {
+            response
+        };
         stream.write_all(&response).await?;
         stream.shutdown().await?;
         return Ok(());
@@ -2913,13 +3471,28 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         let mut parts = route.splitn(2, '/');
         let id = parts.next().unwrap_or("").to_ascii_lowercase();
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            stream
-                .write_all(&http_response(
-                    "400 Bad Request",
-                    "text/plain; charset=utf-8",
-                    "Invalid site ID",
-                ))
-                .await?;
+            let response = http_response(
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                "Invalid site ID",
+            );
+            let response = if head_request {
+                strip_http_body(response)
+            } else {
+                response
+            };
+            stream.write_all(&response).await?;
+            stream.shutdown().await?;
+            return Ok(());
+        }
+        // Only GET (HEAD routes as GET) redirects to the site
+        // origin; OPTIONS was answered 204 from the static table
+        // above. A wrong method on this known site-host path is an
+        // honest 405 naming GET, not a redirect the client would
+        // replay against the site origin.
+        if method != "GET" {
+            let response = method_not_allowed_response(allowed_methods_for_path(path));
+            stream.write_all(&response).await?;
             stream.shutdown().await?;
             return Ok(());
         }
@@ -2946,17 +3519,17 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         return Ok(());
     }
     let (status, mime, body) = match path {
-        "/" | "/index.html" => ("200 OK", "text/html; charset=utf-8", UI_HTML.to_string()),
-        "/style.css" => ("200 OK", "text/css; charset=utf-8", UI_CSS.to_string()),
-        "/app.js" => ("200 OK", "application/javascript; charset=utf-8", UI_JS.to_string()),
-        "/onecoin.js" => ("200 OK", "application/javascript; charset=utf-8", ONECOIN_JS.to_string()),
-        "/onecoin.css" => ("200 OK", "text/css; charset=utf-8", ONECOIN_CSS.to_string()),
-        "/economy.css" => ("200 OK", "text/css; charset=utf-8", ECONOMY_CSS.to_string()),
-        "/awenetwork.js" => ("200 OK", "application/javascript; charset=utf-8", AWENETWORK_JS.to_string()),
-        "/storefront.js" => ("200 OK", "application/javascript; charset=utf-8", STOREFRONT_JS.to_string()),
-        "/founder.js" => ("200 OK", "application/javascript; charset=utf-8", FOUNDER_JS.to_string()),
-        "/vendor/qrcode.js" => ("200 OK", "application/javascript; charset=utf-8", QR_JS.to_string()),
-        "/i18n.js" => ("200 OK", "application/javascript; charset=utf-8", I18N_JS.to_string()),
+        "/" | "/index.html" if method == "GET" => ("200 OK", "text/html; charset=utf-8", UI_HTML.to_string()),
+        "/style.css" if method == "GET" => ("200 OK", "text/css; charset=utf-8", UI_CSS.to_string()),
+        "/app.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", UI_JS.to_string()),
+        "/onecoin.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", ONECOIN_JS.to_string()),
+        "/onecoin.css" if method == "GET" => ("200 OK", "text/css; charset=utf-8", ONECOIN_CSS.to_string()),
+        "/economy.css" if method == "GET" => ("200 OK", "text/css; charset=utf-8", ECONOMY_CSS.to_string()),
+        "/awenetwork.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", AWENETWORK_JS.to_string()),
+        "/storefront.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", STOREFRONT_JS.to_string()),
+        "/founder.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", FOUNDER_JS.to_string()),
+        "/vendor/qrcode.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", QR_JS.to_string()),
+        "/i18n.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", I18N_JS.to_string()),
         "/api/resources/limits" if method == "GET" => {
             let limits = current_resource_limits(&resource_limits);
             ("200 OK", "application/json; charset=utf-8", serde_json::json!({
@@ -3210,6 +3783,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             if !local_founder {
                 return write_json_error(
                     &mut stream,
+                    head_request,
                     "403 Forbidden",
                     "network_control_is_founder_authoritative",
                 )
@@ -3217,41 +3791,41 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             }
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             if body.len() > network_control::MAX_NETWORK_ACTION_BYTES.saturating_add(4096) {
-                return write_json_error(&mut stream, "413 Payload Too Large", "network_action_request_too_large").await;
+                return write_json_error(&mut stream, head_request, "413 Payload Too Large", "network_action_request_too_large").await;
             }
             let parsed: serde_json::Value = match serde_json::from_str(body) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let action_value = match parsed.get("action").cloned() {
                 Some(value) => value,
-                None => return write_json_error(&mut stream, "400 Bad Request", "action is required").await,
+                None => return write_json_error(&mut stream, head_request, "400 Bad Request", "action is required").await,
             };
             let action: NetworkAction = match serde_json::from_value(action_value) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_network_action: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_network_action: {error}")).await,
             };
             let actor_awe_id = match parsed.get("actor_awe_id") {
                 None => None,
                 Some(value) => match value.as_str() {
                     Some(actor) if !actor.trim().is_empty() => Some(actor.to_string()),
-                    _ => return write_json_error(&mut stream, "400 Bad Request", "actor_awe_id must be a non-empty string").await,
+                    _ => return write_json_error(&mut stream, head_request, "400 Bad Request", "actor_awe_id must be a non-empty string").await,
                 },
             };
             let at_unix = match parse_json_u64(&parsed, "at_unix") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let signature = match parse_hex_array::<64>(
                 parsed.get("signature").and_then(|value| value.as_str()).unwrap_or(""),
                 "signature",
             ) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let token = match parse_bearer_token(&request) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "401 Unauthorized", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "401 Unauthorized", &error).await,
             };
 
             // Lock order is User Registry -> User Login -> Network Control.
@@ -3354,17 +3928,17 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed: serde_json::Value = match serde_json::from_str(body) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let awe_id = match parsed.get("awe_id").and_then(|value| value.as_str()) {
                 Some(value) if !value.trim().is_empty() => value,
-                _ => return write_json_error(&mut stream, "400 Bad Request", "awe_id must be a non-empty string").await,
+                _ => return write_json_error(&mut stream, head_request, "400 Bad Request", "awe_id must be a non-empty string").await,
             };
             let ttl_secs = match parsed.get("ttl_secs") {
                 None => 120,
                 Some(value) => match value.as_u64() {
                     Some(value) => value,
-                    None => return write_json_error(&mut stream, "400 Bad Request", "ttl_secs must be a non-negative integer").await,
+                    None => return write_json_error(&mut stream, head_request, "400 Bad Request", "ttl_secs must be a non-negative integer").await,
                 },
             };
             let locked_result = match user_registry.lock() {
@@ -3377,7 +3951,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let result = match locked_result {
                 Ok(result) => result,
                 Err(error) => {
-                    return write_json_error(&mut stream, "500 Internal Server Error", error).await;
+                    return write_json_error(&mut stream, head_request, "500 Internal Server Error", error).await;
                 }
             };
             match result {
@@ -3409,27 +3983,27 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed: serde_json::Value = match serde_json::from_str(body) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let challenge_id = match parse_hex_array::<32>(
                 parsed.get("challenge_id").and_then(|value| value.as_str()).unwrap_or(""),
                 "challenge_id",
             ) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let signature = match parse_hex_array::<64>(
                 parsed.get("signature").and_then(|value| value.as_str()).unwrap_or(""),
                 "signature",
             ) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let session_ttl_secs = match parsed.get("session_ttl_secs") {
                 None => 3600,
                 Some(value) => match value.as_u64() {
                     Some(value) => value,
-                    None => return write_json_error(&mut stream, "400 Bad Request", "session_ttl_secs must be a non-negative integer").await,
+                    None => return write_json_error(&mut stream, head_request, "400 Bad Request", "session_ttl_secs must be a non-negative integer").await,
                 },
             };
             let locked_result = match user_registry.lock() {
@@ -3448,7 +4022,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let result = match locked_result {
                 Ok(result) => result,
                 Err(error) => {
-                    return write_json_error(&mut stream, "500 Internal Server Error", error).await;
+                    return write_json_error(&mut stream, head_request, "500 Internal Server Error", error).await;
                 }
             };
             match result {
@@ -3473,7 +4047,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         "/api/auth/session" if method == "GET" => {
             let token = match parse_bearer_token(&request) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "401 Unauthorized", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "401 Unauthorized", &error).await,
             };
             let locked_result = match user_registry.lock() {
                 Ok(registry) => match user_login.lock() {
@@ -3485,7 +4059,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let result = match locked_result {
                 Ok(result) => result,
                 Err(error) => {
-                    return write_json_error(&mut stream, "500 Internal Server Error", error).await;
+                    return write_json_error(&mut stream, head_request, "500 Internal Server Error", error).await;
                 }
             };
             match result {
@@ -3507,7 +4081,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         "/api/auth/logout" if method == "POST" => {
             let token = match parse_bearer_token(&request) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "401 Unauthorized", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "401 Unauthorized", &error).await,
             };
             match user_login.lock() {
                 Ok(mut login) => (
@@ -3546,6 +4120,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             if !local_founder {
                 return write_json_error(
                     &mut stream,
+                    head_request,
                     "403 Forbidden",
                     "user_registry_is_founder_authoritative",
                 )
@@ -3554,18 +4129,18 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed = match serde_json::from_str::<serde_json::Value>(body) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let username = parsed.get("username").and_then(|value| value.as_str()).unwrap_or("");
             let public_key = parsed.get("public_key").and_then(|value| value.as_str()).unwrap_or("");
             let signature = parsed.get("signature").and_then(|value| value.as_str()).unwrap_or("");
             let public_key = match parse_hex_array::<32>(public_key, "public_key") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let signature = match parse_hex_array::<64>(signature, "signature") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             match user_registry.lock() {
                 Ok(mut current) => {
@@ -3599,6 +4174,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             if !local_founder {
                 return write_json_error(
                     &mut stream,
+                    head_request,
                     "403 Forbidden",
                     "user_registry_is_founder_authoritative",
                 )
@@ -3607,26 +4183,26 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed: serde_json::Value = match serde_json::from_str(body) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let target = parsed.get("awe_id").and_then(|value| value.as_str()).unwrap_or("");
             let at_unix = match parse_json_u64(&parsed, "at_unix") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let role = match parsed.get("role").and_then(|value| value.as_str()) {
                 Some("founder") => UserRole::Founder,
                 Some("admin") => UserRole::Admin,
                 Some("user") => UserRole::User,
-                _ => return write_json_error(&mut stream, "400 Bad Request", "role must be founder, admin or user").await,
+                _ => return write_json_error(&mut stream, head_request, "400 Bad Request", "role must be founder, admin or user").await,
             };
             let signature = match parse_hex_array::<64>(parsed.get("signature").and_then(|value| value.as_str()).unwrap_or(""), "signature") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let token = match parse_bearer_token(&request) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "401 Unauthorized", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "401 Unauthorized", &error).await,
             };
             let response = match user_registry.lock() {
                 Ok(mut current) => match user_login.lock() {
@@ -3684,6 +4260,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             if !local_founder {
                 return write_json_error(
                     &mut stream,
+                    head_request,
                     "403 Forbidden",
                     "user_registry_is_founder_authoritative",
                 )
@@ -3692,32 +4269,32 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed: serde_json::Value = match serde_json::from_str(body) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &format!("invalid_json: {error}")).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &format!("invalid_json: {error}")).await,
             };
             let target = parsed.get("awe_id").and_then(|value| value.as_str()).unwrap_or("");
             let actor_awe_id = match parsed.get("actor_awe_id") {
                 None => None,
                 Some(value) => match value.as_str() {
                     Some(actor) if !actor.trim().is_empty() => Some(actor),
-                    _ => return write_json_error(&mut stream, "400 Bad Request", "actor_awe_id must be a non-empty string").await,
+                    _ => return write_json_error(&mut stream, head_request, "400 Bad Request", "actor_awe_id must be a non-empty string").await,
                 },
             };
             let at_unix = match parse_json_u64(&parsed, "at_unix") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let status = match parsed.get("status").and_then(|value| value.as_str()) {
                 Some("active") => UserStatus::Active,
                 Some("suspended") => UserStatus::Suspended,
-                _ => return write_json_error(&mut stream, "400 Bad Request", "status must be active or suspended").await,
+                _ => return write_json_error(&mut stream, head_request, "400 Bad Request", "status must be active or suspended").await,
             };
             let signature = match parse_hex_array::<64>(parsed.get("signature").and_then(|value| value.as_str()).unwrap_or(""), "signature") {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "400 Bad Request", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "400 Bad Request", &error).await,
             };
             let token = match parse_bearer_token(&request) {
                 Ok(value) => value,
-                Err(error) => return write_json_error(&mut stream, "401 Unauthorized", &error).await,
+                Err(error) => return write_json_error(&mut stream, head_request, "401 Unauthorized", &error).await,
             };
             let response = match user_registry.lock() {
                 Ok(mut current) => match user_login.lock() {
@@ -3798,13 +4375,13 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let token = match parse_bearer_token(&request) {
                 Ok(value) => value,
                 Err(error) => {
-                    return write_json_error(&mut stream, "401 Unauthorized", &error).await;
+                    return write_json_error(&mut stream, head_request, "401 Unauthorized", &error).await;
                 }
             };
             let (after, limit) = match parse_admin_user_page(&request) {
                 Ok(value) => value,
                 Err(error) => {
-                    return write_json_error(&mut stream, "400 Bad Request", error).await;
+                    return write_json_error(&mut stream, head_request, "400 Bad Request", error).await;
                 }
             };
 
@@ -3868,7 +4445,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 ),
             }
         },
-        _ if path.starts_with("/api/users/") && method == "GET" => {
+        _ if is_user_lookup_path(path) && method == "GET" => {
             let requested = path.strip_prefix("/api/users/").unwrap_or("");
             match AweId::from_hex(requested) {
                 Ok(id) => match user_registry.lock() {
@@ -3900,7 +4477,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 |account| site_api_publish(&body, &host, &node.identity, account),
             )
         },
-        _ if path.starts_with("/api/sites/") && method == "GET" && path != "/api/sites/publish" => {
+        _ if is_site_domain_path(path) && method == "GET" => {
             let domain = path.strip_prefix("/api/sites/").unwrap_or("").to_string();
             site_api_with_session(
                 &request,
@@ -3909,7 +4486,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 |account| site_api_get(&domain, &host, &node.identity, account),
             )
         },
-        _ if path.starts_with("/api/sites/") && method == "DELETE" && path != "/api/sites/publish" => {
+        _ if is_site_domain_path(path) && method == "DELETE" => {
             let domain = path.strip_prefix("/api/sites/").unwrap_or("").to_string();
             site_api_with_session(
                 &request,
@@ -3937,18 +4514,211 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                     serde_json::json!({"status":"error","error":error}).to_string()),
             }
         },
-        "/api/node" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
+        "/api/identity/announcement" if method == "POST" => {
+            // Consuming side of 33ID announcement v1: verify fully
+            // (signature, identity derivation, expiry, closed fields,
+            // local-unapproved only) before recording the peer. A
+            // recorded entry proves key possession only; it grants no
+            // admission or trust.
+            let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let parsed: Result<serde_json::Value, _> = serde_json::from_str(body);
+            match parsed {
+                Ok(announcement) => match peer_identities.lock() {
+                    Ok(mut registry) => match registry.ingest(&announcement, now) {
+                        Ok(verified) => ("200 OK", "application/json; charset=utf-8",
+                            serde_json::json!({"status":"recorded","identityId":verified.identity_id,
+                                "project":verified.project,"subjectKind":verified.subject_kind,
+                                "identityStatus":"local-unapproved",
+                                "expiresAtEpoch":verified.expires_at_epoch}).to_string()),
+                        // A persistence failure is this node's fault
+                        // (500), not the announcement's (400); the
+                        // ingest was rolled back, nothing recorded.
+                        Err(error) if error.starts_with("peer registry persistence failed") => {
+                            eprintln!("AWENET: {error}");
+                            ("500 Internal Server Error", "application/json; charset=utf-8",
+                                serde_json::json!({"status":"error","error":"peer_registry_persistence_failed"}).to_string())
+                        }
+                        Err(error) => ("400 Bad Request", "application/json; charset=utf-8",
+                            serde_json::json!({"status":"error","error":error}).to_string()),
+                    },
+                    Err(_) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                        serde_json::json!({"status":"error","error":"peer_identity_lock_failed"}).to_string()),
+                },
+                Err(_) => ("400 Bad Request", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"invalid_json"}).to_string()),
+            }
+        },
+        "/api/identity/peers" if method == "GET" => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match peer_identities.lock() {
+                Ok(mut registry) => {
+                    let peers = registry.list(now).iter().map(|e| serde_json::json!({
+                        "announcement": e.announcement,
+                        "identityId": e.identity_id, "project": e.project,
+                        "subjectKind": e.subject_kind, "status": "local-unapproved",
+                        "capabilities": e.capabilities,
+                        "issuedAtEpoch": e.issued_at_epoch,
+                        "expiresAtEpoch": e.expires_at_epoch,
+                    })).collect::<Vec<_>>();
+                    ("200 OK", "application/json; charset=utf-8",
+                        serde_json::json!({"peers": peers}).to_string())
+                },
+                Err(_) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"peer_identity_lock_failed"}).to_string()),
+            }
+        },
+        "/api/identity/peers/sync" if method == "POST" => {
+            // Gossip sync: a peer relays announcements it recorded
+            // (from GET /api/identity/peers) so registries converge
+            // without a central directory. Closed shape
+            // {"announcements":[...]}; every entry is re-verified
+            // here, relaying grants no trust, and recorded entries
+            // remain local-unapproved key-possession proofs only.
+            let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let parsed: Result<serde_json::Value, _> = serde_json::from_str(body);
+            match parsed {
+                Ok(value) => {
+                    let closed = value.as_object().map(|o| {
+                        o.len() == 1 && o.contains_key("announcements")
+                    }) == Some(true);
+                    match (closed, value.get("announcements").and_then(|v| v.as_array())) {
+                        (true, Some(batch)) => match peer_identities.lock() {
+                            Ok(mut registry) => match registry.ingest_batch(batch, now) {
+                                Ok(report) => ("200 OK", "application/json; charset=utf-8",
+                                    serde_json::json!({"status":"synced",
+                                        "recorded":report.recorded,
+                                        "rejected":report.rejected.iter().map(|(i,e)|
+                                            serde_json::json!({"index":i,"error":e}))
+                                            .collect::<Vec<_>>()}).to_string()),
+                                Err(error) if error.starts_with("gossip batch too large") => {
+                                    ("413 Payload Too Large", "application/json; charset=utf-8",
+                                        serde_json::json!({"status":"error","error":error}).to_string())
+                                }
+                                Err(error) => {
+                                    eprintln!("AWENET: {error}");
+                                    ("500 Internal Server Error", "application/json; charset=utf-8",
+                                        serde_json::json!({"status":"error","error":"peer_registry_persistence_failed"}).to_string())
+                                }
+                            },
+                            Err(_) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                                serde_json::json!({"status":"error","error":"peer_identity_lock_failed"}).to_string()),
+                        },
+                        _ => ("400 Bad Request", "application/json; charset=utf-8",
+                            serde_json::json!({"status":"error","error":"expected closed {\"announcements\":[...]} shape"}).to_string()),
+                    }
+                }
+                Err(_) => ("400 Bad Request", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"invalid_json"}).to_string()),
+            }
+        },
+        "/api/identity/peers/export" if method == "GET" => {
+            // Gossip export: this node's re-verified peer
+            // announcements (own fresh announcement first, then
+            // recorded peers) in exactly the closed
+            // {"announcements":[...]} shape POST
+            // /api/identity/peers/sync accepts, so the response body
+            // can be relayed to another node verbatim. At most one
+            // sync-sized batch per response; page with ?offset=N
+            // (the only supported query parameter) until a
+            // short/empty batch. Every entry is local-unapproved:
+            // key possession only, never approval or authentication,
+            // and the receiving node re-verifies each entry.
+            let target = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("");
+            let query = target.split_once('?').map(|(_, query)| query).unwrap_or("");
+            let mut offset: Option<usize> = None;
+            let mut query_valid = true;
+            for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+                match pair.split_once('=') {
+                    Some(("offset", value))
+                        if offset.is_none()
+                            && !value.is_empty()
+                            && value.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        match value.parse::<usize>() {
+                            Ok(parsed) => offset = Some(parsed),
+                            Err(_) => query_valid = false,
+                        }
+                    }
+                    _ => query_valid = false,
+                }
+            }
+            if !query_valid {
+                ("400 Bad Request", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"expected no query or a single ?offset=N"}).to_string())
+            } else {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                match awep2p_core::peer_identity::build_announcement(
+                    &node.identity,
+                    &["storage", "messenger"],
+                    now,
+                    3600,
+                ) {
+                    Ok(own) => match peer_identities.lock() {
+                        Ok(mut registry) => {
+                            match registry.export_batch(now, offset.unwrap_or(0), Some(&own)) {
+                                Ok(announcements) => ("200 OK", "application/json; charset=utf-8",
+                                    serde_json::json!({"announcements": announcements}).to_string()),
+                                Err(error) => {
+                                    eprintln!("AWENET: peer export failed: {error}");
+                                    ("500 Internal Server Error", "application/json; charset=utf-8",
+                                        serde_json::json!({"status":"error","error":"peer_export_failed"}).to_string())
+                                }
+                            }
+                        }
+                        Err(_) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                            serde_json::json!({"status":"error","error":"peer_identity_lock_failed"}).to_string()),
+                    },
+                    Err(error) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                        serde_json::json!({"status":"error","error":error}).to_string()),
+                }
+            }
+        },
+        "/api/identity/gossip/metrics" if method == "GET" => {
+            // Operator visibility into the stream-206 gossip relay:
+            // real settled/unmatched ack counters and backlog from
+            // the shared tracker. Read-only; a poisoned lock is an
+            // honest 500, never invented zeroes.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match peer_gossip_tracker.lock() {
+                Ok(tracker) => ("200 OK", "application/json; charset=utf-8",
+                    gossip_metrics_json(&tracker, now).to_string()),
+                Err(_) => ("500 Internal Server Error", "application/json; charset=utf-8",
+                    serde_json::json!({"status":"error","error":"gossip_tracker_lock_failed"}).to_string()),
+            }
+        },
+        "/api/node" if method == "GET" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
             "id": format_uid(node.identity.public.awe_id.as_bytes()),
             "descriptor": node.node_descriptor(),
             "username": node.identity.public.username.as_str(),
             "address": node.listen_addr.to_string(),
             "protocol": 1
         }).to_string()),
-        "/api/policy" => {
+        "/api/policy" if method == "GET" => {
             let policy = current_policy(&policy_state);
             ("200 OK", "application/json; charset=utf-8", serde_json::to_string(&policy).unwrap_or_else(|_| "{}".into()))
         },
-        "/api/status" => {
+        "/api/status" if method == "GET" => {
             let peers = node.closest_peers(node.identity.public.awe_id.as_bytes(), 64).await;
             let peer_json = peers.iter().map(|p| serde_json::json!({
                 "id": format_uid(&p.awe_id),
@@ -3993,7 +4763,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 Err(_) => ("400 Bad Request", "application/json; charset=utf-8", serde_json::json!({"status":"error","error":"invalid socket address"}).to_string())
             }
         },
-        "/api/federation" => {
+        "/api/federation" if method == "GET" => {
             let state = federation_state.lock().map(|s| s.clone()).unwrap_or_default();
             ("200 OK", "application/json; charset=utf-8", serde_json::json!({
                 "format": state.format, "version": state.version, "local_node_id": state.local_node_id,
@@ -4209,10 +4979,10 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 }
             }
         },
-        "/api/health" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
+        "/api/health" if method == "GET" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
             "status":"healthy","core":"ready","network":"listening","ui":"ready","api":"ready"
         }).to_string()),
-        "/api/call/signals" => {
+        "/api/call/signals" if method == "GET" => {
             let since = request.lines().next().unwrap_or("").split_whitespace().nth(1)
                 .and_then(|p| p.split('?').nth(1))
                 .and_then(|q| q.split('&').find_map(|v| v.strip_prefix("since=")))
@@ -4263,7 +5033,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 }
             }
         },
-        "/api/groups" => {
+        "/api/groups" if method == "GET" => {
             let groups = community.lock().map(|s| s.get("groups").cloned().unwrap_or_else(|| serde_json::json!([]))).unwrap_or_else(|_| serde_json::json!([]));
             ("200 OK", "application/json; charset=utf-8", serde_json::json!({"status":"ok","groups":groups}).to_string())
         },
@@ -4275,7 +5045,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             let local=node.identity.public.awe_id.to_hex();
             if title.is_empty(){("400 Bad Request","application/json; charset=utf-8",serde_json::json!({"status":"error","error":"title is required"}).to_string())}else{
                 if !members.contains(&local){members.push(local.clone());} members.sort();members.dedup();
-                let Some(id)=random_object_id("gid-",12) else { return write_json_error(&mut stream, "503 Service Unavailable", "entropy_unavailable").await; };
+                let Some(id)=random_object_id("gid-",12) else { return write_json_error(&mut stream, head_request, "503 Service Unavailable", "entropy_unavailable").await; };
                 let group=serde_json::json!({"id":id,"title":title,"owner":local,"members":members,"created_at":now_unix(),"messages":[]});
                 if let Ok(mut s)=community.lock(){if let Some(a)=s.get_mut("groups").and_then(|v|v.as_array_mut()){a.push(group.clone());}}
                 let env=serde_json::json!({"kind":"awe.group.v1","event":"upsert","group":group,"sender":local});
@@ -4293,7 +5063,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                     None=>("404 Not Found","application/json; charset=utf-8",serde_json::json!({"status":"error","error":"group not found"}).to_string()),
                     Some(group) if !group.get("members").and_then(|v|v.as_array()).map(|a|a.iter().any(|v|v.as_str()==Some(local.as_str()))).unwrap_or(false)=>("403 Forbidden","application/json; charset=utf-8",serde_json::json!({"status":"error","error":"not a group member"}).to_string()),
                     Some(group)=>{
-                        let timestamp=now_unix(); let Some(message_id)=random_object_id("",16) else { return write_json_error(&mut stream, "503 Service Unavailable", "entropy_unavailable").await; }; let message=serde_json::json!({"id":message_id,"sender":local,"text":text,"timestamp":timestamp});
+                        let timestamp=now_unix(); let Some(message_id)=random_object_id("",16) else { return write_json_error(&mut stream, head_request, "503 Service Unavailable", "entropy_unavailable").await; }; let message=serde_json::json!({"id":message_id,"sender":local,"text":text,"timestamp":timestamp});
                         if let Ok(mut st)=community.lock(){if let Some(g)=st.get_mut("groups").and_then(|v|v.as_array_mut()).and_then(|a|a.iter_mut().find(|g|g.get("id").and_then(|v|v.as_str())==Some(gid))){if let Some(a)=g.get_mut("messages").and_then(|v|v.as_array_mut()){a.push(message.clone());}}}
                         let env=serde_json::json!({"kind":"awe.group.v1","event":"message","group_id":gid,"message":message,"sender":local}); let members=group.get("members").and_then(|v|v.as_array()).cloned().unwrap_or_default(); let mut delivered=0usize;
                         if let Ok(payload)=serde_json::to_vec(&env){for peer in node.peers().await{let pid=hex::encode(peer.awe_id);if pid!=local&&members.iter().any(|v|v.as_str()==Some(pid.as_str())){let sent=node.send_to_peer_confirmed(&peer.awe_id,100,payload.clone()).await.is_ok()||node.send_to_peer(&peer.awe_id,100,payload.clone()).await.is_ok();if sent{delivered+=1;}}}}
@@ -4302,14 +5072,14 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 }
             }
         },
-        "/api/channels" => {
+        "/api/channels" if method == "GET" => {
             let channels=community.lock().map(|s|s.get("channels").cloned().unwrap_or_else(||serde_json::json!([]))).unwrap_or_else(|_|serde_json::json!([]));
             ("200 OK","application/json; charset=utf-8",serde_json::json!({"status":"ok","channels":channels}).to_string())
         },
         "/api/channels/create" if method == "POST" => {
             let body=request.split("\r\n\r\n").nth(1).unwrap_or(""); let p:serde_json::Value=serde_json::from_str(body).unwrap_or_default(); let title=p.get("title").and_then(|v|v.as_str()).unwrap_or("").trim().to_string(); let local=node.identity.public.awe_id.to_hex();
             if title.is_empty(){("400 Bad Request","application/json; charset=utf-8",serde_json::json!({"status":"error","error":"title is required"}).to_string())}else{
-                let Some(id)=random_object_id("cid-",12) else { return write_json_error(&mut stream, "503 Service Unavailable", "entropy_unavailable").await; }; let channel=serde_json::json!({"id":id,"title":title,"owner":local,"subscribers":[local],"created_at":now_unix(),"messages":[]});
+                let Some(id)=random_object_id("cid-",12) else { return write_json_error(&mut stream, head_request, "503 Service Unavailable", "entropy_unavailable").await; }; let channel=serde_json::json!({"id":id,"title":title,"owner":local,"subscribers":[local],"created_at":now_unix(),"messages":[]});
                 if let Ok(mut st)=community.lock(){if let Some(a)=st.get_mut("channels").and_then(|v|v.as_array_mut()){a.push(channel.clone());}}
                 let env=serde_json::json!({"kind":"awe.channel.v1","event":"upsert","channel":channel,"sender":local}); let mut delivered=0usize;
                 if let Ok(payload)=serde_json::to_vec(&env){for peer in node.peers().await{if node.send_to_peer(&peer.awe_id,100,payload.clone()).await.is_ok(){delivered+=1;}}}
@@ -4361,7 +5131,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 Some(channel) if channel.get("owner").and_then(|v|v.as_str())!=Some(local.as_str())=>("403 Forbidden","application/json; charset=utf-8",serde_json::json!({"status":"error","error":"only channel owner may publish"}).to_string()),
                 Some(_channel) if text.is_empty()=>("400 Bad Request","application/json; charset=utf-8",serde_json::json!({"status":"error","error":"text is required"}).to_string()),
                 Some(_channel)=>{
-                    let Some(message_id)=random_object_id("",16) else { return write_json_error(&mut stream, "503 Service Unavailable", "entropy_unavailable").await; }; let message=serde_json::json!({"id":message_id,"sender":local,"text":text,"timestamp":now_unix()});
+                    let Some(message_id)=random_object_id("",16) else { return write_json_error(&mut stream, head_request, "503 Service Unavailable", "entropy_unavailable").await; }; let message=serde_json::json!({"id":message_id,"sender":local,"text":text,"timestamp":now_unix()});
                     if let Ok(mut st)=community.lock(){if let Some(ch)=st.get_mut("channels").and_then(|v|v.as_array_mut()).and_then(|a|a.iter_mut().find(|c|c.get("id").and_then(|v|v.as_str())==Some(cid))){if let Some(a)=ch.get_mut("messages").and_then(|v|v.as_array_mut()){a.push(message.clone());}}}
                     let env=serde_json::json!({"kind":"awe.channel.v1","event":"message","channel_id":cid,"message":message,"sender":local}); let mut delivered=0usize;
                     let active=node.active_peers().await;
@@ -4370,14 +5140,14 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 }
             }
         },
-        "/api/messenger" => {
+        "/api/messenger" if method == "GET" => {
             ("200 OK", "application/json; charset=utf-8", serde_json::json!({
                 "transport":"AWE encrypted TCP",
                 "application_transport":"authenticated peer data stream",
                 "messages": messenger.lock().map(|x| x.clone()).unwrap_or_default()
             }).to_string())
         },
-        "/api/store/catalog" => {
+        "/api/store/catalog" if method == "GET" => {
             let root = PathBuf::from(data_dir_for_api()).join("store");
             match Store::open(&root) {
                 Ok(_store) => {
@@ -4422,7 +5192,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 _ => ("400 Bad Request", "application/json; charset=utf-8", serde_json::json!({"status":"error","error":"invalid package hash or permissions"}).to_string())
             }
         },
-        "/api/security" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
+        "/api/security" if method == "GET" => ("200 OK", "application/json; charset=utf-8", serde_json::json!({
             "identity":"ed25519","transport":"x25519 + chacha20-poly1305","replay_protection":"enabled","a2p2_fixed_packet":1280
         }).to_string()),
         "/api/messenger/send" if method == "POST" => {
@@ -4777,11 +5547,74 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                             &manifest,
                                         )
                                     });
+                                    let manifest_persisted = manifest_result.is_ok();
                                     if let Err(error) = manifest_result {
                                         failed.push(serde_json::json!({
                                             "error": format!("failed to persist storage manifest: {error}")
                                         }));
                                     }
+
+                                    // Auto-replicate the persisted manifest to every
+                                    // distinct remote placement node, so shard
+                                    // holders also hold the metadata needed to
+                                    // recover the file. Each delivery is reported
+                                    // per peer; confirmed only on its bound ACK.
+                                    // Skipped entirely when local persistence
+                                    // failed (already reported above).
+                                    let mut manifest_replication = Vec::new();
+                                    if manifest_persisted {
+                                        if let Ok(manifest_json) =
+                                            serde_json::to_string_pretty(&manifest)
+                                        {
+                                            let placement_nodes: Vec<String> = plan
+                                                .placements
+                                                .iter()
+                                                .flat_map(|p| p.nodes.iter().cloned())
+                                                .collect();
+                                            let targets = manifest_replication_targets(
+                                                &placement_nodes,
+                                                &local_id,
+                                                &peer_ids,
+                                            );
+                                            let mut jobs: tokio::task::JoinSet<serde_json::Value> =
+                                                tokio::task::JoinSet::new();
+                                            for (name, peer_id) in targets {
+                                                let task_node = node.clone();
+                                                let task_acks = pending_manifest_acks.clone();
+                                                let task_json = manifest_json.clone();
+                                                jobs.spawn(async move {
+                                                    let mut result = replicate_manifest_to_peer(
+                                                        &task_node,
+                                                        &task_acks,
+                                                        peer_id,
+                                                        file_id,
+                                                        task_json,
+                                                    )
+                                                    .await;
+                                                    result["node"] = name.into();
+                                                    result
+                                                });
+                                            }
+                                            while let Some(result) = jobs.join_next().await {
+                                                match result {
+                                                    Ok(value) => manifest_replication.push(value),
+                                                    Err(error) => manifest_replication.push(
+                                                        serde_json::json!({
+                                                            "status": "error", "confirmed": false,
+                                                            "error": format!("manifest replication task failed: {error}")
+                                                        }),
+                                                    ),
+                                                }
+                                            }
+                                            manifest_replication.sort_by(|a, b| {
+                                                a["node"].as_str().cmp(&b["node"].as_str())
+                                            });
+                                        }
+                                    }
+                                    let manifest_replication_confirmed = manifest_replication
+                                        .iter()
+                                        .filter(|r| r["confirmed"] == true)
+                                        .count();
 
                                     let has_errors = failed
                                         .iter()
@@ -4801,6 +5634,8 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                             "sent_remote": sent_remote,
                                             "confirmed_remote": confirmed_remote,
                                             "unconfirmed_remote": unconfirmed_remote,
+                                            "manifest_replication": manifest_replication,
+                                            "manifest_replication_confirmed": manifest_replication_confirmed,
                                             "failures": failed
                                         }).to_string())
                                 }
@@ -4884,7 +5719,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                     serde_json::json!({"status":"error","error":format!("recipient, 32-byte file_id, shard_index 0..{} and payload_hex are required", push_total_shards.saturating_sub(1))}).to_string())
             }
         },
-        "/api/storage/get" => {
+        "/api/storage/get" if method == "GET" => {
             let query = request.lines().next().unwrap_or("");
             let file_id_hex = query.split_whitespace().nth(1)
                 .and_then(|path| path.split('?').nth(1))
@@ -5085,10 +5920,13 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         },
         "/api/storage/manifests/replicate" if method == "POST" => {
             // Push one locally persisted manifest to a known peer over the
-            // real storage stream. The peer validates/sanitizes and never
-            // overwrites its own copy. There is no manifest ACK yet, so a
-            // successful send is reported as "sent" (transport accepted),
-            // never as confirmed stored on the peer.
+            // real storage stream. The peer validates/sanitizes, never
+            // overwrites its own copy, and ACKs the outcome bound to the
+            // exact manifest bytes. `confirmed:true` is reported only
+            // when that ACK arrives within the bounded wait and says the
+            // peer stored (or already held) a manifest for the file; a
+            // timeout (including older peers that never ACK) or a
+            // rejection is reported honestly as unconfirmed.
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
             let recipient = parsed.get("recipient").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -5121,11 +5959,81 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                     Err(error) => ("422 Unprocessable Entity", "application/json; charset=utf-8",
                                         serde_json::json!({"status":"error","error":error}).to_string()),
                                     Ok(()) => match serde_json::to_vec(&transfer) {
-                                        Ok(bytes) => match node.send_to_peer(&peer_id, STORAGE_STREAM, bytes).await {
-                                            Ok(rtt) => ("200 OK", "application/json; charset=utf-8",
-                                                serde_json::json!({"status":"sent","confirmed":false,"file_id":file_id_hex.to_ascii_lowercase(),"recipient":recipient.to_ascii_lowercase(),"rtt_ms":rtt.as_millis()}).to_string()),
+                                        Ok(bytes) => {
+                                            // Register the ACK wait before sending so a
+                                            // fast reply cannot be dropped as unmatched.
+                                            let manifest_hash = *blake3::hash(
+                                                transfer.manifest_json.as_bytes(),
+                                            )
+                                            .as_bytes();
+                                            let ack_key = manifest_ack_key(
+                                                &peer_id,
+                                                &file_id,
+                                                &manifest_hash,
+                                            );
+                                            let registered = pending_manifest_acks
+                                                .lock()
+                                                .map(|mut pending| {
+                                                    register_manifest_ack_wait(
+                                                        &mut pending,
+                                                        ack_key.clone(),
+                                                        now_unix(),
+                                                    )
+                                                })
+                                                .unwrap_or(false);
+                                            match node.send_to_peer(&peer_id, STORAGE_STREAM, bytes).await {
+                                            Ok(rtt) => {
+                                                let ack = if registered {
+                                                    wait_for_manifest_ack(
+                                                        &pending_manifest_acks,
+                                                        &ack_key,
+                                                        std::time::Duration::from_secs(
+                                                            MANIFEST_ACK_TIMEOUT_SECS,
+                                                        ),
+                                                    )
+                                                    .await
+                                                } else {
+                                                    None
+                                                };
+                                                let base = serde_json::json!({"file_id":file_id_hex.to_ascii_lowercase(),"recipient":recipient.to_ascii_lowercase(),"rtt_ms":rtt.as_millis()});
+                                                let body = match ack {
+                                                    Some(ack) if ack.is_confirmation() => {
+                                                        let ack_status = match ack.status {
+                                                            ManifestAckStatus::Accepted => "accepted",
+                                                            ManifestAckStatus::AlreadyPresent => "already_present",
+                                                            ManifestAckStatus::Rejected => "rejected",
+                                                        };
+                                                        let mut body = base;
+                                                        body["status"] = "sent".into();
+                                                        body["confirmed"] = true.into();
+                                                        body["ack_status"] = ack_status.into();
+                                                        body
+                                                    }
+                                                    Some(ack) => {
+                                                        let mut body = base;
+                                                        body["status"] = "rejected".into();
+                                                        body["confirmed"] = false.into();
+                                                        body["ack_status"] = "rejected".into();
+                                                        body["ack_reason"] = ack.reason.into();
+                                                        body
+                                                    }
+                                                    None => {
+                                                        let mut body = base;
+                                                        body["status"] = "sent".into();
+                                                        body["confirmed"] = false.into();
+                                                        body["ack_status"] = if registered {
+                                                            "timeout".into()
+                                                        } else {
+                                                            "unavailable".into()
+                                                        };
+                                                        body
+                                                    }
+                                                };
+                                                ("200 OK", "application/json; charset=utf-8", body.to_string())
+                                            }
                                             Err(error) => ("502 Bad Gateway", "application/json; charset=utf-8",
                                                 serde_json::json!({"status":"error","error":error.to_string()}).to_string()),
+                                            }
                                         },
                                         Err(error) => ("500 Internal Server Error", "application/json; charset=utf-8",
                                             serde_json::json!({"status":"error","error":error.to_string()}).to_string()),
@@ -5139,7 +6047,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                     serde_json::json!({"status":"error","error":"recipient (64 hex) and file_id (64 hex) are required"}).to_string()),
             }
         },
-        "/api/storage/health" => {
+        "/api/storage/health" if method == "GET" => {
             // `closest_peers` is the known-peer set from the routing table,
             // not proof that a peer is online or holds any shard. A shard
             // counts as available only for a confirmed placement whose
@@ -5175,7 +6083,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             ("200 OK","application/json; charset=utf-8",
                 serde_json::json!({"files":files,"healthy_files":healthy,"degraded_files":degraded,"known_nodes":known.len(),"online_nodes":known.len()}).to_string())
         },
-        "/api/storage" => {
+        "/api/storage" if method == "GET" => {
             let stats = storage.stats().unwrap_or_default();
             let free = awep2p_core::node::get_available_disk_space(PathBuf::from(data_dir_for_api()).as_path()).unwrap_or(0);
             ("200 OK", "application/json; charset=utf-8", serde_json::json!({
@@ -5193,13 +6101,16 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 }
             }).to_string())
         },
-        _ if path.starts_with("/api/awenetwork")
-            || path.starts_with("/api/founder")
-            || path.starts_with("/api/storefront")
-            || path.starts_with("/api/i18n")
-            || path.starts_with("/api/verifier")
-            || path == "/api/onecoin/price" =>
-        {
+        // The economy handler accepts trailing slashes on its
+        // prefix routes (`/api/awenetwork/tasks/` runs), and its
+        // allowed-methods table says so. The price route is gated
+        // here by exact match, so it must accept the same
+        // trailing-slash form: otherwise `GET /api/onecoin/price/`
+        // fell through to a 405 whose Allow header named GET, the
+        // very method being refused. The namespaces themselves
+        // are claimed on a segment boundary only, so lookalike
+        // siblings (`/api/awenetworkXYZ`) stay unknown paths.
+        _ if is_economy_dispatch_path(path) => {
             let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let response = economy_api::handle(
                 method,
@@ -5217,28 +6128,41 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
             // A freshly opened attestation window is announced right
             // away: a window shorter than the transport cycle would
             // otherwise close before the cycle ever announced it.
-            if method == "POST"
-                && target == "/api/founder/verifier/window"
-                && response.0 == "200 OK"
-            {
+            if method == "POST" && is_founder_window_path(path) && response.0 == "200 OK" {
                 announce_open_windows(&node, &verifier_net).await;
             }
             // A fresh listing or delisting is announced right away as
             // well: the periodic cycle would otherwise delay discovery
             // by up to its interval.
             if method == "POST"
-                && target.starts_with("/api/storefront/products")
+                && is_storefront_product_mutation_path(path)
                 && response.0 == "200 OK"
             {
                 announce_storefront(&node, &economy, &ui_address).await;
             }
             response
         }
-        _ => ("404 Not Found", "text/plain; charset=utf-8", "Not Found".to_string()),
+        // A known route with the wrong method is an honest 405
+        // naming the allowed methods, not a 404 claiming the
+        // endpoint does not exist. Unknown paths stay 404.
+        _ => match allowed_methods_for_path(path) {
+            Some(allow) => ("405 Method Not Allowed", "application/json; charset=utf-8",
+                serde_json::json!({"status":"error","error":"method_not_allowed","allow":allow}).to_string()),
+            None => ("404 Not Found", "text/plain; charset=utf-8", "Not Found".to_string()),
+        },
     };
-    stream
-        .write_all(&http_response(status, mime, &body))
-        .await?;
+    // A 405 must carry the real Allow header, not only the JSON
+    // field; derive it from the same static table the 405 arm used.
+    let allow = (status == "405 Method Not Allowed")
+        .then(|| allowed_methods_for_path(path))
+        .flatten();
+    let response = http_response_with_allow(status, mime, &body, allow);
+    let response = if head_request {
+        strip_http_body(response)
+    } else {
+        response
+    };
+    stream.write_all(&response).await?;
     stream.shutdown().await?;
     Ok(())
 }
@@ -5533,6 +6457,47 @@ fn import_replicated_manifest(
     Ok(ManifestImport::Stored)
 }
 
+/// Bound a rejection reason to the ACK wire limit, replacing control
+/// characters so a peer-influenced error string cannot smuggle terminal
+/// escapes or newlines into the sender's logs/UI.
+fn bounded_ack_reason(reason: &str) -> String {
+    let mut out = String::new();
+    for ch in reason.chars() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if out.len() + ch.len_utf8() > MAX_MANIFEST_ACK_REASON_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.trim().is_empty() {
+        "manifest rejected".into()
+    } else {
+        out
+    }
+}
+
+/// The ACK a receiving node sends for one manifest import outcome, bound
+/// to the exact manifest bytes received. `AlreadyPresent` confirms the
+/// receiver holds a manifest for the file (never-overwrite means it may
+/// not be byte-identical to the copy sent); only `Stored` confirms this
+/// copy was persisted.
+fn manifest_ack_for_import(
+    local_id: [u8; 32],
+    transfer: &StorageManifestTransfer,
+    outcome: Result<ManifestImport, String>,
+) -> StorageManifestAck {
+    let (status, reason) = match outcome {
+        Ok(ManifestImport::Stored) => (ManifestAckStatus::Accepted, String::new()),
+        Ok(ManifestImport::AlreadyPresent) => (ManifestAckStatus::AlreadyPresent, String::new()),
+        Ok(ManifestImport::StoreFull) => (
+            ManifestAckStatus::Rejected,
+            "manifest store is full".to_string(),
+        ),
+        Err(error) => (ManifestAckStatus::Rejected, bounded_ack_reason(&error)),
+    };
+    StorageManifestAck::for_transfer(local_id, transfer, status, reason)
+}
+
 /// Honest status for `/api/storage/put`: "stored" only when nothing failed
 /// and every remote placement is backed by a validated durable ACK. Any
 /// unconfirmed (transport-only) placement downgrades to
@@ -5814,6 +6779,277 @@ async fn announce_storefront(
                     "marketplace listing announce to peer {} failed: {error}",
                     hex::encode(peer.awe_id).to_lowercase()
                 );
+            }
+        }
+    }
+}
+
+/// Relay-loop state for peer-identity gossip: the shared per-peer
+/// delta tracker (also settled by receiver acks in the inbound
+/// dispatcher) plus this node's cached own announcement. The own
+/// announcement is rebuilt at most every
+/// `GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS` (its TTL is 3600s):
+/// rebuilding it every tick would mint a fresh nonce/signature
+/// each time, making every delta non-empty and defeating delta
+/// tracking. All state is in-memory; a restart forgets it and the
+/// next send to each peer is a full refresh.
+struct PeerGossipRelayState {
+    tracker: PeerGossipTrackerState,
+    own_announcement: Option<(serde_json::Value, i64)>,
+}
+
+/// Tick interval for the gossip relay loop. Short, because a tick
+/// with nothing new sends nothing (delta plan is empty); a newly
+/// connected peer or newly recorded announcement relays within
+/// one tick instead of waiting out the old fixed 60s full-resend
+/// cycle. Full refreshes and failure backoff are governed by
+/// `peer_identity::GOSSIP_FULL_REFRESH_SECS` /
+/// `GOSSIP_SEND_FAILURE_BACKOFF_SECS`, not by this tick.
+const GOSSIP_RELAY_TICK_SECS: u64 = 5;
+
+/// Rebuild this node's own gossip announcement at most this often
+/// (TTL 3600s, so a cached copy always has ample validity left;
+/// the rebuild itself then relays as an ordinary delta).
+const GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS: i64 = 600;
+
+/// Chunk planned announcements into stream-206 payloads that fit
+/// the policy's `max_message_bytes`, returning each payload with
+/// the delta keys it carries, plus the keys deliberately skipped
+/// because a single announcement exceeds `max_message_bytes`
+/// (logged, never truncated). Skipped keys are recorded as
+/// skipped (not delivered, not pending) by the caller so the
+/// fast tick does not re-log them every few seconds; the
+/// periodic full refresh retries them in case the policy was
+/// raised meanwhile.
+fn gossip_payloads(
+    planned: &[serde_json::Value],
+    runtime_policy: &NetworkPolicy,
+) -> (Vec<(Vec<u8>, Vec<String>)>, Vec<String>) {
+    let mut payloads: Vec<(Vec<u8>, Vec<String>)> = Vec::new();
+    let mut skipped_keys: Vec<String> = Vec::new();
+    let mut chunk: Vec<serde_json::Value> = Vec::new();
+    let flush = |chunk: &mut Vec<serde_json::Value>,
+                 payloads: &mut Vec<(Vec<u8>, Vec<String>)>| {
+        if chunk.is_empty() {
+            return;
+        }
+        match peer_identity::encode_gossip_batch(chunk) {
+            Ok(payload) => {
+                let keys = chunk
+                    .iter()
+                    .map(peer_identity::gossip_announcement_key)
+                    .collect();
+                payloads.push((payload, keys));
+            }
+            Err(error) => eprintln!("AWENET peer gossip: encode failed: {error}"),
+        }
+        chunk.clear();
+    };
+    for announcement in planned {
+        chunk.push(announcement.clone());
+        let fits = peer_identity::encode_gossip_batch(&chunk)
+            .is_ok_and(|payload| runtime_policy.allows_message(payload.len()));
+        if fits {
+            continue;
+        }
+        let overflow = chunk.pop().expect("chunk non-empty");
+        flush(&mut chunk, &mut payloads);
+        // The overflow alone in a fresh chunk: keep it if it fits
+        // on its own, otherwise skip it (never truncate).
+        let alone_fits = peer_identity::encode_gossip_batch(std::slice::from_ref(&overflow))
+            .is_ok_and(|payload| runtime_policy.allows_message(payload.len()));
+        if alone_fits {
+            chunk.push(overflow);
+        } else {
+            eprintln!(
+                "AWENET peer gossip: single announcement exceeds max_message_bytes {}; skipping it",
+                runtime_policy.max_message_bytes
+            );
+            skipped_keys.push(peer_identity::gossip_announcement_key(&overflow));
+        }
+    }
+    flush(&mut chunk, &mut payloads);
+    (payloads, skipped_keys)
+}
+
+/// One tick of peer-identity gossip relay over stream 206: export
+/// this node's re-verified announcements (own announcement first,
+/// then recorded peers, paged by `export_batch`) and send each
+/// connected peer its planned share in closed
+/// `{"announcements":[...]}` batches that fit the local policy's
+/// `max_message_bytes` — a full set on first contact and every
+/// `GOSSIP_FULL_REFRESH_SECS`, otherwise only new/changed
+/// announcements (delta). Gated on the runtime policy allowing
+/// stream 206; a custom policy that does not allow it disables
+/// relay in both directions (the dispatcher drops inbound 206
+/// likewise). Announcements remain local-unapproved
+/// key-possession proofs: the receiving node re-verifies every
+/// entry on ingest, and relaying grants no admission, trust, or
+/// account authentication. A transport-accepted send only marks
+/// its keys pending: a key is recorded delivered solely when the
+/// receiver acks it on stream 206 after verifying and recording
+/// it (dispatcher), and an unacked key is re-planned after
+/// `GOSSIP_ACK_TIMEOUT_SECS`. The periodic full refresh and the
+/// disconnect prune are the honest backstops for what an ack
+/// cannot prove. When there is nothing to export, or a peer's
+/// delta is empty, nothing is sent to it: an empty announcements
+/// batch is not a valid gossip message and never goes on the
+/// wire.
+async fn peer_gossip_cycle(
+    node: &Node,
+    peer_identities: &PeerIdentityState,
+    policy_state: &PolicyState,
+    relay_state: &mut PeerGossipRelayState,
+) {
+    let runtime_policy = current_policy(policy_state);
+    if !runtime_policy.allows_stream(PEER_IDENTITY_GOSSIP_STREAM) {
+        return;
+    }
+    let peers = node.peers().await;
+    if peers.is_empty() {
+        // Forget every tracked peer so a later (re)connect always
+        // starts with a full send.
+        if let Ok(mut tracker) = relay_state.tracker.lock() {
+            tracker.retain_connected(&BTreeSet::new(), &[]);
+        }
+        return;
+    }
+    let now = now_unix() as i64;
+    let own_fresh = relay_state.own_announcement.as_ref().is_some_and(|(_, built_at)| {
+        now >= *built_at && now - *built_at < GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS
+    });
+    if !own_fresh {
+        match peer_identity::build_announcement(
+            &node.identity,
+            &["storage", "messenger"],
+            now,
+            3600,
+        ) {
+            Ok(own) => relay_state.own_announcement = Some((own, now)),
+            Err(error) => {
+                eprintln!("AWENET peer gossip: own announcement failed: {error}");
+                // Fall back to the cached copy only while it is
+                // still unexpired; otherwise fail this tick closed
+                // rather than relaying peers without ourselves.
+                let cached_valid = relay_state.own_announcement.as_ref().is_some_and(
+                    |(cached, _)| {
+                        cached
+                            .get("expiresAtEpoch")
+                            .and_then(|v| v.as_i64())
+                            .is_some_and(|expires| expires > now)
+                    },
+                );
+                if !cached_valid {
+                    relay_state.own_announcement = None;
+                    return;
+                }
+            }
+        }
+    }
+    let own = relay_state
+        .own_announcement
+        .as_ref()
+        .map(|(own, _)| own.clone())
+        .expect("own announcement built or cached above");
+    // Collect every export page; per-peer chunking to fit
+    // max_message_bytes happens in gossip_payloads.
+    let announcements: Vec<serde_json::Value> = {
+        let Ok(mut registry) = peer_identities.lock() else {
+            eprintln!("AWENET peer gossip: peer identity registry lock failed");
+            return;
+        };
+        let mut all = Vec::new();
+        let mut offset = 0;
+        loop {
+            match registry.export_batch(now, offset, Some(&own)) {
+                Ok(batch) => {
+                    let batch_len = batch.len();
+                    all.extend(batch);
+                    if batch_len < peer_identity::MAX_GOSSIP_BATCH {
+                        break;
+                    }
+                    offset += batch_len;
+                }
+                Err(error) => {
+                    eprintln!("AWENET peer gossip: export failed: {error}");
+                    return;
+                }
+            }
+        }
+        all
+    };
+    // Nothing to export: skip sending entirely. Encoding an empty
+    // batch fails closed in peer_identity, and no empty payload
+    // may go on the wire as a keep-alive or no-op.
+    if announcements.is_empty() {
+        return;
+    }
+    let connected: BTreeSet<String> = peers
+        .iter()
+        .map(|peer| hex::encode(peer.awe_id).to_lowercase())
+        .collect();
+    match relay_state.tracker.lock() {
+        Ok(mut tracker) => tracker.retain_connected(&connected, &announcements),
+        Err(_) => {
+            eprintln!("AWENET peer gossip: relay tracker lock failed");
+            return;
+        }
+    }
+    for peer in &peers {
+        let peer_key = hex::encode(peer.awe_id).to_lowercase();
+        let plan = match relay_state.tracker.lock() {
+            Ok(tracker) => tracker.plan(&peer_key, &announcements, now),
+            Err(_) => {
+                eprintln!("AWENET peer gossip: relay tracker lock failed");
+                return;
+            }
+        };
+        if plan.announcements.is_empty() {
+            continue;
+        }
+        let (payloads, skipped_keys) = gossip_payloads(&plan.announcements, &runtime_policy);
+        if !skipped_keys.is_empty() {
+            if let Ok(mut tracker) = relay_state.tracker.lock() {
+                tracker.record_skipped(&peer_key, &skipped_keys);
+            }
+        }
+        if payloads.is_empty() {
+            // Every planned announcement was skipped as oversized;
+            // that still completes a full refresh attempt (the
+            // next one retries after the refresh interval).
+            if plan.full {
+                if let Ok(mut tracker) = relay_state.tracker.lock() {
+                    tracker.record_sent(&peer_key, &[], true, now);
+                }
+            }
+            continue;
+        }
+        let mut all_sent = true;
+        for (payload, keys) in &payloads {
+            match node
+                .send_to_peer(&peer.awe_id, PEER_IDENTITY_GOSSIP_STREAM, payload.clone())
+                .await
+            {
+                Ok(_) => {
+                    // Pending an ack, not delivered: only the
+                    // receiver's ack settles these keys.
+                    if let Ok(mut tracker) = relay_state.tracker.lock() {
+                        tracker.record_sent(&peer_key, keys, false, now);
+                    }
+                }
+                Err(error) => {
+                    all_sent = false;
+                    eprintln!("peer gossip relay to peer {peer_key} failed: {error}");
+                    if let Ok(mut tracker) = relay_state.tracker.lock() {
+                        tracker.record_failure(&peer_key, now);
+                    }
+                    break;
+                }
+            }
+        }
+        if all_sent && plan.full {
+            if let Ok(mut tracker) = relay_state.tracker.lock() {
+                tracker.record_sent(&peer_key, &[], true, now);
             }
         }
     }
@@ -6612,6 +7848,30 @@ async fn run_product() -> Result<()> {
     });
     let pending_acks: PendingAcks = Arc::new(Mutex::new(BTreeMap::new()));
     let pending_shards: PendingShards = Arc::new(Mutex::new(BTreeMap::new()));
+    let pending_manifest_acks: PendingManifestAcks = Arc::new(Mutex::new(BTreeMap::new()));
+    // Shared across every UI connection: creating this per connection
+    // (as an earlier revision did) silently discarded every recorded
+    // peer announcement between requests. Persisted under the data
+    // directory (AWE_DATA_DIR, like users.json/community.json) and
+    // re-verified on load; a corrupt file is quarantined and the
+    // registry starts empty (see PeerIdentityRegistry::load).
+    let peer_identities_path = data_dir.join("peer-identities.json");
+    let (peer_registry, peer_registry_report) =
+        awep2p_core::peer_identity::PeerIdentityRegistry::load(
+            &peer_identities_path,
+            now_unix() as i64,
+        );
+    eprintln!(
+        "AWENET: peer identity registry loaded {} announcement(s) from {peer_identities_path:?} ({} dropped on re-verification, persistence {})",
+        peer_registry_report.loaded,
+        peer_registry_report.dropped,
+        if peer_registry_report.persistence_enabled {
+            "enabled"
+        } else {
+            "DISABLED"
+        }
+    );
+    let peer_identities: PeerIdentityState = Arc::new(Mutex::new(peer_registry));
     let storage_tracker: PendingStorageTrackerState =
         Arc::new(Mutex::new(PendingStorageTracker::new()));
     let federation_path = data_dir.join("awenet.json");
@@ -6880,6 +8140,36 @@ async fn run_product() -> Result<()> {
         });
     }
 
+    // Shared stream-206 gossip tracker: the relay loop below plans
+    // sends against it and the inbound dispatcher settles receiver
+    // acks into it, so delivery is recorded only on ack.
+    let peer_gossip_tracker: PeerGossipTrackerState =
+        Arc::new(Mutex::new(peer_identity::GossipRelayTracker::default()));
+    {
+        // Peer-identity gossip relay on stream 206 (policy-gated in
+        // peer_gossip_cycle and in the inbound dispatcher).
+        let loop_node = node.clone();
+        let loop_peer_identities = peer_identities.clone();
+        let loop_policy = policy_state.clone();
+        let loop_tracker = peer_gossip_tracker.clone();
+        tokio::spawn(async move {
+            let mut relay_state = PeerGossipRelayState {
+                tracker: loop_tracker,
+                own_announcement: None,
+            };
+            loop {
+                peer_gossip_cycle(
+                    &loop_node,
+                    &loop_peer_identities,
+                    &loop_policy,
+                    &mut relay_state,
+                )
+                .await;
+                tokio::time::sleep(std::time::Duration::from_secs(GOSSIP_RELAY_TICK_SECS)).await;
+            }
+        });
+    }
+
     let consensus_state: ConsensusState = {
         let configured = env::var("AWE_ONECOIN_VALIDATORS")
             .unwrap_or_default()
@@ -6938,6 +8228,7 @@ async fn run_product() -> Result<()> {
     let dispatcher_messenger = messenger.clone();
     let dispatcher_acks = pending_acks.clone();
     let dispatcher_shards = pending_shards.clone();
+    let dispatcher_manifest_acks = pending_manifest_acks.clone();
     let dispatcher_tracker = storage_tracker.clone();
     let dispatcher_policy = policy_state.clone();
     let dispatcher_community = community.clone();
@@ -6961,6 +8252,8 @@ async fn run_product() -> Result<()> {
     let dispatcher_trusted_founder_public_key = trusted_founder_public_key;
     let dispatcher_enforce_peer_admission = enforce_peer_admission;
     let dispatcher_network_control_sync_acks = network_control_sync_acks.clone();
+    let dispatcher_peer_identities = peer_identities.clone();
+    let dispatcher_peer_gossip_tracker = peer_gossip_tracker.clone();
     tokio::spawn(async move {
         let mut network_control_sync_assembler = SnapshotAssembler::default();
         let mut user_registry_sync_assembler = match user_registry_sync::new_assembler() {
@@ -6996,6 +8289,120 @@ async fn run_product() -> Result<()> {
                     if let Ok(mut side) = dispatcher_verifier_side.lock() {
                         side.record_traffic(&sender, payload.len() as u64, now);
                     }
+                }
+                if stream == PEER_IDENTITY_GOSSIP_STREAM {
+                    // Peer-identity gossip relay (stream 206): the
+                    // dispatcher top already enforced the policy
+                    // stream allowlist; also enforce the local
+                    // message-size gate, then decode the closed
+                    // frame. A batch is ingested with full
+                    // re-verification of every announcement and
+                    // the recorded keys are acked back on the same
+                    // stream; an ack settles pending keys for the
+                    // transport-authenticated sender only. Relayed
+                    // entries stay local-unapproved and grant no
+                    // admission/trust.
+                    if !runtime_policy.allows_message(payload.len()) {
+                        continue;
+                    }
+                    match peer_identity::decode_gossip_message(&payload) {
+                        Ok(peer_identity::GossipStreamMessage::Batch(batch)) => {
+                            let ack_keys = match dispatcher_peer_identities.lock() {
+                                Ok(mut registry) => {
+                                    match registry.ingest_batch(&batch, now_unix() as i64) {
+                                        Ok(report) => {
+                                            if !report.rejected.is_empty() {
+                                                eprintln!(
+                                                    "AWENET peer gossip from {}: {} recorded, {} rejected",
+                                                    hex::encode(sender),
+                                                    report.recorded.len(),
+                                                    report.rejected.len()
+                                                );
+                                            }
+                                            // Ack exactly what was
+                                            // verified and recorded;
+                                            // rejected siblings stay
+                                            // pending on the sender.
+                                            peer_identity::gossip_ack_keys(&batch, &report)
+                                        }
+                                        Err(error) => {
+                                            eprintln!("AWENET peer gossip ingest failed: {error}");
+                                            Vec::new()
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    eprintln!(
+                                        "AWENET peer gossip: peer identity registry lock failed"
+                                    );
+                                    Vec::new()
+                                }
+                            };
+                            // Registry lock is released before the
+                            // ack send. A failed or policy-oversized
+                            // ack settles nothing: the sender's keys
+                            // stay pending, expire, and are re-sent
+                            // (duplicate ingest is idempotent).
+                            if !ack_keys.is_empty() {
+                                let chunks = peer_identity::encode_gossip_ack_chunks(
+                                    &ack_keys,
+                                    runtime_policy.max_message_bytes,
+                                );
+                                if chunks.is_empty() {
+                                    eprintln!(
+                                        "AWENET peer gossip: ack for {} does not fit max_message_bytes {}; not acking",
+                                        hex::encode(sender),
+                                        runtime_policy.max_message_bytes
+                                    );
+                                }
+                                for chunk in chunks {
+                                    if let Err(error) = dispatcher_node
+                                        .send_to_peer(&sender, PEER_IDENTITY_GOSSIP_STREAM, chunk)
+                                        .await
+                                    {
+                                        eprintln!(
+                                            "AWENET peer gossip ack to {} failed: {error}",
+                                            hex::encode(sender)
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Ok(peer_identity::GossipStreamMessage::Ack(keys)) => {
+                            // Bound to the transport sender: an ack
+                            // settles only keys pending for that
+                            // exact peer; anything else counts 0.
+                            let peer_key = hex::encode(sender).to_lowercase();
+                            match dispatcher_peer_gossip_tracker.lock() {
+                                Ok(mut tracker) => {
+                                    let settled = tracker.record_ack(&peer_key, &keys);
+                                    let unmatched = keys.len() - settled;
+                                    if settled > 0 || unmatched > 0 {
+                                        let m = tracker.metrics(
+                                            std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map(|d| d.as_secs() as i64)
+                                                .unwrap_or(0),
+                                        );
+                                        eprintln!(
+                                            "AWENET peer gossip ack from {peer_key}: {settled} delivered, {unmatched} unmatched (pending {}, delivered {}, ack unmatched total {})",
+                                            m.keys_pending,
+                                            m.keys_delivered,
+                                            m.ack_keys_unmatched_total
+                                        );
+                                    }
+                                }
+                                Err(_) => {
+                                    eprintln!("AWENET peer gossip: relay tracker lock failed");
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("AWENET peer gossip payload rejected: {error}");
+                        }
+                    }
+                    continue;
                 }
                 if stream == USER_REGISTRY_SYNC_STREAM {
                     if !dispatcher_enforce_peer_admission
@@ -7797,21 +9204,52 @@ async fn run_product() -> Result<()> {
                 if stream != STORAGE_STREAM {
                     continue;
                 }
+                if let Ok(manifest_ack) = serde_json::from_slice::<StorageManifestAck>(&payload) {
+                    // Manifest replication ACK: only recorded when it
+                    // verifies, comes from the transport-authenticated
+                    // sender it claims, and matches a replication this
+                    // node is actually waiting on (see record_manifest_ack).
+                    if let Ok(mut pending) = dispatcher_manifest_acks.lock() {
+                        record_manifest_ack(&mut pending, manifest_ack, &sender, now_unix());
+                    }
+                    continue;
+                }
                 if let Ok(manifest_transfer) =
                     serde_json::from_slice::<StorageManifestTransfer>(&payload)
                 {
                     // Manifest replication: only from the transport-
                     // authenticated sender, fully validated and sanitized
                     // before persisting, never overwriting a local copy.
-                    // No ACK is sent yet, so the sender must report this as
-                    // transport-sent, not confirmed stored.
-                    if manifest_transfer.sender == sender
-                        && runtime_policy.allows_stream(STORAGE_STREAM)
-                    {
-                        let dir = PathBuf::from(data_dir_for_api())
-                            .join("storage")
-                            .join("manifests");
-                        let _ = import_replicated_manifest(&dir, &manifest_transfer);
+                    // The outcome is ACKed back over the same stream,
+                    // bound to the exact manifest bytes received, so the
+                    // sender can distinguish confirmed storage from a
+                    // transport-only send. When local policy disallows
+                    // the stream nothing is imported and no ACK is sent,
+                    // so the sender honestly reports unconfirmed.
+                    if runtime_policy.allows_stream(STORAGE_STREAM) {
+                        let ack = if manifest_transfer.sender != sender {
+                            StorageManifestAck::for_transfer(
+                                *dispatcher_node.identity.public.awe_id.as_bytes(),
+                                &manifest_transfer,
+                                ManifestAckStatus::Rejected,
+                                "envelope sender does not match transport sender".into(),
+                            )
+                        } else {
+                            let dir = PathBuf::from(data_dir_for_api())
+                                .join("storage")
+                                .join("manifests");
+                            let outcome = import_replicated_manifest(&dir, &manifest_transfer);
+                            manifest_ack_for_import(
+                                *dispatcher_node.identity.public.awe_id.as_bytes(),
+                                &manifest_transfer,
+                                outcome,
+                            )
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&ack) {
+                            let _ = dispatcher_node
+                                .send_to_peer(&sender, STORAGE_STREAM, bytes)
+                                .await;
+                        }
                     }
                     continue;
                 }
@@ -7941,6 +9379,12 @@ async fn run_product() -> Result<()> {
             if let Ok(mut pending) = dispatcher_shards.lock() {
                 prune_expired_pending(&mut pending, now_unix(), PENDING_RESPONSE_TTL_SECS);
             }
+            if let Ok(mut pending) = dispatcher_manifest_acks.lock() {
+                let now = now_unix();
+                pending.retain(|_, (inserted_at, _)| {
+                    now.saturating_sub(*inserted_at) <= PENDING_RESPONSE_TTL_SECS
+                });
+            }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     });
@@ -8004,6 +9448,7 @@ async fn run_product() -> Result<()> {
             let api_storage = storage.clone();
             let api_pending_acks = pending_acks.clone();
             let api_pending_shards = pending_shards.clone();
+            let api_pending_manifest_acks = pending_manifest_acks.clone();
             let api_storage_tracker = storage_tracker.clone();
             let api_federation_path = federation_path.clone();
             let api_policy = policy_state.clone();
@@ -8029,6 +9474,8 @@ async fn run_product() -> Result<()> {
             let api_verifier_net_path = verifier_net_path.clone();
             let api_marketplace_catalog = remote_catalog_state.clone();
             let api_host = host.clone();
+            let api_peer_identities = peer_identities.clone();
+            let api_peer_gossip_tracker = peer_gossip_tracker.clone();
             let api_ui_address = ui_addr.to_string();
             tokio::spawn(async move {
                 // Held for the life of the connection task; dropping it
@@ -8044,6 +9491,7 @@ async fn run_product() -> Result<()> {
                         storage: api_storage,
                         pending_acks: api_pending_acks,
                         pending_shards: api_pending_shards,
+                        pending_manifest_acks: api_pending_manifest_acks,
                         storage_tracker: api_storage_tracker,
                         policy_state: api_policy,
                         community: api_community,
@@ -8068,6 +9516,8 @@ async fn run_product() -> Result<()> {
                         verifier_net_path: api_verifier_net_path,
                         marketplace_catalog: api_marketplace_catalog,
                         host: api_host,
+                        peer_identities: api_peer_identities,
+                        peer_gossip_tracker: api_peer_gossip_tracker,
                         ui_address: api_ui_address,
                     },
                 )
@@ -8405,13 +9855,14 @@ mod policy_lock_tests {
 mod tests {
     use super::build_node_admission_proof;
     use super::{
-        http_response, install_network_peer_admission, is_loopback_host, local_peer_allowed,
-        local_request_allowed, parse_http_content_length, parse_json_u16, parse_json_u32,
-        parse_network_founder_public_key, read_http_request_bounded, refresh_network_control_once,
-        site_path_matches, site_request_file_path, spawn_headless_network_control_dispatcher,
-        split_storage_quotas, HeadlessNetworkControlSync, HttpRequestError, NetworkControlState,
-        NetworkControlSyncAcks, PolicyState, HTTP_BODY_LIMIT, HTTP_HEADER_LIMIT,
-        HTTP_MAX_HEADER_LINES, NETWORK_CONTROL_SYNC_STREAM,
+        gossip_metrics_json, http_response, install_network_peer_admission, is_loopback_host,
+        local_peer_allowed, local_request_allowed, parse_http_content_length, parse_json_u16,
+        parse_json_u32, parse_network_founder_public_key, read_http_request_bounded,
+        refresh_network_control_once, site_path_matches, site_request_file_path,
+        spawn_headless_network_control_dispatcher, split_storage_quotas,
+        HeadlessNetworkControlSync, HttpRequestError, NetworkControlState, NetworkControlSyncAcks,
+        PolicyState, HTTP_BODY_LIMIT, HTTP_HEADER_LIMIT, HTTP_MAX_HEADER_LINES,
+        NETWORK_CONTROL_SYNC_STREAM,
     };
     use awep2p_core::identity::{AweSecret, Identity, Username};
     use awep2p_core::network::Node;
@@ -8425,6 +9876,41 @@ mod tests {
         sync::{Arc, Mutex},
     };
     use tokio::net::TcpListener;
+
+    #[test]
+    fn gossip_metrics_json_reports_real_settled_and_unmatched_acks() {
+        let now = 1_767_225_600;
+        let mut tracker = awep2p_core::peer_identity::GossipRelayTracker::default();
+        // Empty tracker reports honest zeroes, not invented activity.
+        let empty = gossip_metrics_json(&tracker, now);
+        assert_eq!(empty["ack_keys_settled_total"], 0);
+        assert_eq!(empty["ack_keys_unmatched_total"], 0);
+        assert_eq!(empty["scope"], "this_process_run");
+
+        tracker.record_sent("peer-1", &["k1".to_string(), "k2".to_string()], true, now);
+        assert_eq!(tracker.record_ack("peer-1", &["k1".to_string()]), 1);
+        // Duplicate + never-sent + untracked-peer acks settle nothing.
+        assert_eq!(
+            tracker.record_ack("peer-1", &["k1".to_string(), "never-sent".to_string()]),
+            0
+        );
+        assert_eq!(tracker.record_ack("ghost", &["k2".to_string()]), 0);
+        tracker.record_skipped("peer-1", &["oversized".to_string()]);
+        tracker.record_failure("peer-2", now);
+
+        let value = gossip_metrics_json(&tracker, now);
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["peers_tracked"], 2);
+        assert_eq!(value["keys_pending"], 1);
+        assert_eq!(value["keys_delivered"], 1);
+        assert_eq!(value["keys_skipped"], 1);
+        assert_eq!(value["peers_in_backoff"], 1);
+        assert_eq!(value["sent_keys_total"], 2);
+        assert_eq!(value["ack_keys_settled_total"], 1);
+        assert_eq!(value["ack_keys_unmatched_total"], 3);
+        assert_eq!(value["skipped_keys_total"], 1);
+        assert_eq!(value["send_failures_total"], 1);
+    }
 
     #[test]
     fn admission_proof_cli_output_is_verifiable_by_the_joining_node_key() {
@@ -8663,10 +10149,28 @@ mod tests {
         assert!(!local_request_allowed(&format!(
             "GET /site/{other}/index.html HTTP/1.1\r\nHost: {site}.localhost:41800\r\n\r\n"
         )));
-        assert!(!local_request_allowed(&format!(
+        // Wrong methods on the site's own path pass the origin
+        // gate so dispatch can answer an honest 405 (OPTIONS gets
+        // 204 + Allow, HEAD serves bodyless); they are never
+        // served a file. The API, other sites, and foreign
+        // origins stay forbidden for every method.
+        assert!(local_request_allowed(&format!(
             "POST /site/{site}/index.html HTTP/1.1\r\nHost: {site}.localhost:41800\r\n\r\n"
         )));
+        assert!(local_request_allowed(&format!(
+            "HEAD /site/{site}/index.html HTTP/1.1\r\nHost: {site}.localhost:41800\r\n\r\n"
+        )));
+        assert!(local_request_allowed(&format!(
+            "OPTIONS /app.js HTTP/1.1\r\nHost: {site}.localhost:41800\r\n\r\n"
+        )));
+        assert!(!local_request_allowed(&format!(
+            "POST /api/status HTTP/1.1\r\nHost: {site}.localhost:41800\r\n\r\n"
+        )));
+        assert!(!local_request_allowed(&format!(
+            "POST /site/{other}/index.html HTTP/1.1\r\nHost: {site}.localhost:41800\r\n\r\n"
+        )));
         assert!(!local_request_allowed(&format!("GET /site/{site}/index.html HTTP/1.1\r\nHost: {site}.localhost:41800\r\nOrigin: https://evil.example\r\n\r\n")));
+        assert!(!local_request_allowed(&format!("POST /site/{site}/index.html HTTP/1.1\r\nHost: {site}.localhost:41800\r\nOrigin: https://evil.example\r\n\r\n")));
     }
 
     #[test]
@@ -9398,6 +10902,177 @@ mod site_cleanup_pending_tests {
     }
 
     #[test]
+    fn manifest_ack_reports_import_outcome_bound_to_transfer() {
+        use super::{
+            manifest_ack_for_import, ManifestAckStatus, ManifestImport, StorageManifestTransfer,
+        };
+        let file_id = [7u8; 32];
+        let transfer =
+            StorageManifestTransfer::new([9; 32], file_id, replicated_manifest_json(&file_id));
+        let accepted = manifest_ack_for_import([3; 32], &transfer, Ok(ManifestImport::Stored));
+        assert_eq!(accepted.status, ManifestAckStatus::Accepted);
+        assert!(accepted.is_confirmation());
+        assert!(accepted.verify().is_ok());
+        assert_eq!(accepted.sender, [3; 32]);
+        assert_eq!(
+            accepted.manifest_hash,
+            *blake3::hash(transfer.manifest_json.as_bytes()).as_bytes()
+        );
+        let present =
+            manifest_ack_for_import([3; 32], &transfer, Ok(ManifestImport::AlreadyPresent));
+        assert_eq!(present.status, ManifestAckStatus::AlreadyPresent);
+        assert!(present.is_confirmation());
+        let full = manifest_ack_for_import([3; 32], &transfer, Ok(ManifestImport::StoreFull));
+        assert_eq!(full.status, ManifestAckStatus::Rejected);
+        assert!(!full.is_confirmation());
+        assert!(full.verify().is_ok());
+        // Import errors become bounded, control-free rejection reasons.
+        let rejected = manifest_ack_for_import(
+            [3; 32],
+            &transfer,
+            Err(format!("bad\nmanifest {}", "x".repeat(1000))),
+        );
+        assert_eq!(rejected.status, ManifestAckStatus::Rejected);
+        assert!(rejected.verify().is_ok());
+        assert!(!rejected.reason.contains('\n'));
+        assert!(rejected.reason.len() <= super::MAX_MANIFEST_ACK_REASON_BYTES);
+    }
+
+    #[test]
+    fn manifest_ack_wait_records_only_matching_peer_ack() {
+        use super::{
+            manifest_ack_answer, manifest_ack_key, record_manifest_ack, register_manifest_ack_wait,
+            ManifestAckStatus, ManifestAckWait, StorageManifestAck,
+        };
+        use std::collections::BTreeMap;
+        let peer = [3u8; 32];
+        let file_id = [7u8; 32];
+        let hash = [5u8; 32];
+        let key = manifest_ack_key(&peer, &file_id, &hash);
+        let mut pending: BTreeMap<super::ManifestAckKey, (u64, ManifestAckWait)> = BTreeMap::new();
+        // An ACK with no registered wait is dropped, never stored.
+        let ack = StorageManifestAck::new(
+            peer,
+            file_id,
+            hash,
+            ManifestAckStatus::Accepted,
+            String::new(),
+        );
+        assert!(!record_manifest_ack(&mut pending, ack.clone(), &peer, 100));
+        assert!(pending.is_empty());
+
+        assert!(register_manifest_ack_wait(&mut pending, key.clone(), 100));
+        // Wrong transport sender, wrong manifest hash, and a claimed sender
+        // that is not the transport sender never answer the wait.
+        assert!(!record_manifest_ack(
+            &mut pending,
+            ack.clone(),
+            &[4; 32],
+            101
+        ));
+        let wrong_hash = StorageManifestAck::new(
+            peer,
+            file_id,
+            [6; 32],
+            ManifestAckStatus::Accepted,
+            String::new(),
+        );
+        assert!(!record_manifest_ack(&mut pending, wrong_hash, &peer, 101));
+        let forged = StorageManifestAck::new(
+            [4; 32],
+            file_id,
+            hash,
+            ManifestAckStatus::Accepted,
+            String::new(),
+        );
+        assert!(!record_manifest_ack(&mut pending, forged, &peer, 101));
+        assert!(manifest_ack_answer(&pending, &key).is_none());
+
+        // The matching ACK answers the wait; a duplicate cannot overwrite.
+        assert!(record_manifest_ack(&mut pending, ack.clone(), &peer, 102));
+        assert_eq!(manifest_ack_answer(&pending, &key), Some(ack.clone()));
+        let duplicate = StorageManifestAck::new(
+            peer,
+            file_id,
+            hash,
+            ManifestAckStatus::Rejected,
+            "late rejection".into(),
+        );
+        assert!(!record_manifest_ack(&mut pending, duplicate, &peer, 103));
+        assert_eq!(manifest_ack_answer(&pending, &key), Some(ack));
+
+        // Re-registering replaces the stale answer: a new send needs a
+        // fresh ACK before it may be reported confirmed.
+        assert!(register_manifest_ack_wait(&mut pending, key.clone(), 104));
+        assert!(manifest_ack_answer(&pending, &key).is_none());
+    }
+
+    #[test]
+    fn manifest_ack_wait_map_is_bounded() {
+        use super::{manifest_ack_key, register_manifest_ack_wait, ManifestAckWait};
+        use std::collections::BTreeMap;
+        let mut pending: BTreeMap<super::ManifestAckKey, (u64, ManifestAckWait)> = BTreeMap::new();
+        for i in 0..super::MAX_PENDING_MANIFEST_ACKS {
+            let mut peer = [0u8; 32];
+            peer[..2].copy_from_slice(&(i as u16).to_be_bytes());
+            assert!(register_manifest_ack_wait(
+                &mut pending,
+                manifest_ack_key(&peer, &[7; 32], &[5; 32]),
+                100,
+            ));
+        }
+        assert_eq!(pending.len(), super::MAX_PENDING_MANIFEST_ACKS);
+        // A new wait beyond the bound is refused (caller sends unconfirmed);
+        // joining an existing wait still succeeds.
+        assert!(!register_manifest_ack_wait(
+            &mut pending,
+            manifest_ack_key(&[9; 32], &[7; 32], &[5; 32]),
+            100,
+        ));
+        let existing = manifest_ack_key(&[0; 32], &[7; 32], &[5; 32]);
+        assert!(register_manifest_ack_wait(&mut pending, existing, 100));
+    }
+
+    #[tokio::test]
+    async fn manifest_ack_wait_times_out_without_ack() {
+        use super::{
+            manifest_ack_key, record_manifest_ack, register_manifest_ack_wait,
+            wait_for_manifest_ack, ManifestAckStatus, PendingManifestAcks, StorageManifestAck,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        let peer = [3u8; 32];
+        let key = manifest_ack_key(&peer, &[7; 32], &[5; 32]);
+        let pending: PendingManifestAcks = Arc::new(Mutex::new(BTreeMap::new()));
+        assert!(register_manifest_ack_wait(
+            &mut pending.lock().unwrap(),
+            key.clone(),
+            super::now_unix(),
+        ));
+        // No ACK (e.g. an older peer): bounded wait expires unconfirmed.
+        let timed_out =
+            wait_for_manifest_ack(&pending, &key, std::time::Duration::from_millis(60)).await;
+        assert!(timed_out.is_none());
+        // Once the peer ACKs, the same wait resolves with that ACK.
+        let ack = StorageManifestAck::new(
+            peer,
+            [7; 32],
+            [5; 32],
+            ManifestAckStatus::AlreadyPresent,
+            String::new(),
+        );
+        assert!(record_manifest_ack(
+            &mut pending.lock().unwrap(),
+            ack.clone(),
+            &peer,
+            super::now_unix(),
+        ));
+        let answered =
+            wait_for_manifest_ack(&pending, &key, std::time::Duration::from_millis(60)).await;
+        assert_eq!(answered, Some(ack));
+    }
+
+    #[test]
     fn storage_manifest_export_is_real_bounded_and_honest() {
         use serde_json::json;
         use std::fs;
@@ -9801,6 +11476,21 @@ mod pending_bounds_tests {
     }
 
     #[test]
+    fn manifest_replication_targets_dedup_skip_local_and_unknown() {
+        let mut peers = std::collections::BTreeMap::new();
+        peers.insert("peer-a".to_string(), [1u8; 32]);
+        peers.insert("peer-b".to_string(), [2u8; 32]);
+        let nodes: Vec<String> = ["local", "peer-b", "peer-a", "peer-b", "ghost", "local"]
+            .iter().map(|n| n.to_string()).collect();
+        let targets = super::manifest_replication_targets(&nodes, "local", &peers);
+        assert_eq!(targets, vec![("peer-b".to_string(), [2u8; 32]),
+                                  ("peer-a".to_string(), [1u8; 32])]);
+        // Local-only plan: no targets, no invented replication.
+        assert!(super::manifest_replication_targets(
+            &["local".to_string()], "local", &peers).is_empty());
+    }
+
+    #[test]
     fn storage_put_status_requires_confirmed_placements() {
         assert_eq!(super::storage_put_status(false, 0), "stored");
         // Transport-accepted but ACK-unconfirmed placements are unknown,
@@ -10119,6 +11809,453 @@ mod pending_bounds_tests {
             assert!(id.starts_with("gid-"));
             assert_eq!(id.len(), 4 + 24);
             assert!(id[4..].bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod allowed_methods_tests {
+    use super::allowed_methods_for_path;
+
+    #[test]
+    fn known_routes_name_their_methods() {
+        assert_eq!(allowed_methods_for_path("/api/connect"), Some("POST"));
+        assert_eq!(allowed_methods_for_path("/api/security/passkeys"), Some("GET"));
+        assert_eq!(allowed_methods_for_path("/api/identity/gossip/metrics"), Some("GET"));
+        assert_eq!(allowed_methods_for_path("/api/resources/limits"), Some("GET, POST"));
+        assert_eq!(allowed_methods_for_path("/api/network/topology"), Some("GET"));
+        assert_eq!(allowed_methods_for_path("/api/network/control"), Some("GET, POST"));
+    }
+
+    #[test]
+    fn parameterized_routes_name_their_methods() {
+        assert_eq!(allowed_methods_for_path("/api/users/abc"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/sites/example.awe"),
+            Some("GET, DELETE")
+        );
+        // Exact siblings win over the parameterized prefixes.
+        assert_eq!(allowed_methods_for_path("/api/users/register"), Some("POST"));
+        assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
+    }
+
+    #[test]
+    fn exact_register_sibling_is_not_a_user_lookup() {
+        // Dispatch and the table share is_user_lookup_path, so
+        // the POST-only exact sibling can never be claimed by
+        // the parameterized GET lookup again: GET (and HEAD,
+        // which routes as GET) on register must reach the honest
+        // 405 Allow: POST that OPTIONS already advertised, not
+        // the lookup handler's 400 invalid_awe_id.
+        assert!(!super::is_user_lookup_path("/api/users/register"));
+        assert_eq!(
+            allowed_methods_for_path("/api/users/register"),
+            Some("POST")
+        );
+        assert!(!super::known_route_accepts_method(
+            "GET",
+            "/api/users/register"
+        ));
+        assert!(super::known_route_accepts_method(
+            "POST",
+            "/api/users/register"
+        ));
+        // Real lookups keep their existing shape, empty suffix
+        // and trailing-slash forms included, and prefix
+        // lookalikes without the slash stay unknown routes.
+        for path in ["/api/users/abc", "/api/users/", "/api/users/register/"] {
+            assert!(super::is_user_lookup_path(path), "{path}");
+            assert_eq!(allowed_methods_for_path(path), Some("GET"), "{path}");
+        }
+        for path in ["/api/users", "/api/usersXYZ", "/api/sitesXYZ"] {
+            assert!(!super::is_user_lookup_path(path), "{path}");
+        }
+        assert_eq!(allowed_methods_for_path("/api/usersXYZ"), None);
+        assert_eq!(allowed_methods_for_path("/api/sitesXYZ"), None);
+        // The sites sibling was already excluded in dispatch;
+        // lock its table answer to the same POST-only shape.
+        assert_eq!(
+            allowed_methods_for_path("/api/sites/publish"),
+            Some("POST")
+        );
+        assert!(!super::known_route_accepts_method(
+            "GET",
+            "/api/sites/publish"
+        ));
+        assert!(!super::known_route_accepts_method(
+            "DELETE",
+            "/api/sites/publish"
+        ));
+    }
+
+    #[test]
+    fn allow_header_is_emitted_only_when_methods_are_known() {
+        let with = String::from_utf8(super::http_response_with_allow(
+            "405 Method Not Allowed",
+            "application/json; charset=utf-8",
+            "{}",
+            Some("GET, DELETE"),
+        ))
+        .unwrap();
+        assert!(with.contains("\r\nAllow: GET, DELETE\r\n"), "{with}");
+        let without = String::from_utf8(super::http_response(
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "Not Found",
+        ))
+        .unwrap();
+        assert!(!without.contains("Allow:"), "{without}");
+    }
+
+    #[test]
+    fn options_on_known_routes_is_204_with_real_allow_and_no_body() {
+        let response = String::from_utf8(super::options_response("/api/connect").unwrap()).unwrap();
+        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(response.contains("\r\nAllow: POST\r\n"), "{response}");
+        assert!(response.contains("\r\nContent-Length: 0\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n"), "{response}");
+        let response =
+            String::from_utf8(super::options_response("/api/sites/example.awe").unwrap()).unwrap();
+        assert!(response.contains("\r\nAllow: GET, DELETE\r\n"), "{response}");
+        // Exact siblings keep their own methods, not the prefix's.
+        let response =
+            String::from_utf8(super::options_response("/api/users/register").unwrap()).unwrap();
+        assert!(response.contains("\r\nAllow: POST\r\n"), "{response}");
+    }
+
+    #[test]
+    fn options_on_unknown_paths_falls_through_to_404_routing() {
+        assert!(super::options_response("/api/does-not-exist").is_none());
+        assert!(super::options_response("/no-such-asset.js").is_none());
+        assert!(super::options_response("/api/awenetwork/nope").is_none());
+    }
+
+    #[test]
+    fn static_and_unrestricted_routes_are_get_only() {
+        for path in [
+            "/", "/index.html", "/style.css", "/app.js", "/vendor/qrcode.js",
+            "/api/node", "/api/policy", "/api/status", "/api/federation",
+            "/api/health", "/api/call/signals", "/api/groups", "/api/channels",
+            "/api/messenger", "/api/store/catalog", "/api/security",
+            "/api/storage/get", "/api/storage/health", "/api/storage",
+        ] {
+            assert_eq!(allowed_methods_for_path(path), Some("GET"), "{path}");
+        }
+        let response = String::from_utf8(super::options_response("/").unwrap()).unwrap();
+        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n"), "{response}");
+    }
+
+    #[test]
+    fn economy_prefix_routes_name_their_real_methods() {
+        assert_eq!(allowed_methods_for_path("/api/onecoin/price"), Some("GET"));
+        assert_eq!(allowed_methods_for_path("/api/i18n/messages"), Some("GET"));
+        assert_eq!(allowed_methods_for_path("/api/awenetwork/tasks"), Some("GET, POST"));
+        assert_eq!(allowed_methods_for_path("/api/awenetwork/task/7"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/task/7/accept"),
+            Some("POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/founder/passkey/register/options"),
+            Some("POST")
+        );
+        assert_eq!(allowed_methods_for_path("/api/storefront/orders"), Some("GET, POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/storefront/orders/3/confirm"),
+            Some("POST")
+        );
+        assert_eq!(allowed_methods_for_path("/api/verifier/net"), Some("GET"));
+        assert_eq!(allowed_methods_for_path("/api/verifier/reports"), Some("POST"));
+        // Prefix lookalikes and unknown economy paths stay unknown.
+        assert_eq!(allowed_methods_for_path("/api/awenetworkXYZ"), None);
+        assert_eq!(allowed_methods_for_path("/api/founder/nope"), None);
+        let response =
+            String::from_utf8(super::options_response("/api/awenetwork/tasks").unwrap()).unwrap();
+        assert!(response.contains("\r\nAllow: GET, POST\r\n"), "{response}");
+    }
+
+    #[test]
+    fn economy_path_forms_match_what_dispatch_routes() {
+        // Trailing slash: the economy handler runs these, so the
+        // table names them and OPTIONS answers from it. The price
+        // route reaches the handler through serve_ui's dispatch
+        // gate, which accepts the same trailing-slash form.
+        assert_eq!(allowed_methods_for_path("/api/onecoin/price/"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/tasks/"),
+            Some("GET, POST")
+        );
+        let response =
+            String::from_utf8(super::options_response("/api/onecoin/price/").unwrap()).unwrap();
+        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
+        // Non-canonical forms dispatch nowhere, so they earn no
+        // Allow entry and OPTIONS falls through to the plain 404
+        // every other method gets, instead of a 204 claiming a
+        // route whose allowed method is then refused with 405.
+        for path in [
+            "//api/onecoin/price",
+            "api/onecoin/price",
+            "//api/awenetwork/tasks",
+            "api/awenetwork/tasks",
+        ] {
+            assert_eq!(allowed_methods_for_path(path), None, "{path}");
+            assert!(super::options_response(path).is_none(), "{path}");
+            assert!(
+                !super::known_route_accepts_method("GET", path),
+                "GET {path} must not be treated as a known route"
+            );
+        }
+    }
+
+    #[test]
+    fn economy_dispatch_claims_namespaces_on_segment_boundary_only() {
+        // Real economy namespaces dispatch to the handler: the
+        // exact prefix, its trailing-slash form, subpaths, and
+        // the price route with its trailing-slash form.
+        for path in [
+            "/api/awenetwork",
+            "/api/awenetwork/",
+            "/api/awenetwork/tasks",
+            "/api/founder/identity",
+            "/api/storefront/orders",
+            "/api/i18n/messages",
+            "/api/verifier/net",
+            "/api/onecoin/price",
+            "/api/onecoin/price/",
+        ] {
+            assert!(super::is_economy_dispatch_path(path), "{path}");
+        }
+        // Lookalike siblings glued to a namespace are not
+        // claimed by the prefix: the table already calls them
+        // unknown, so dispatch must leave them to the plain
+        // unknown-path 404 instead of the economy handler.
+        for path in [
+            "/api/awenetworkXYZ",
+            "/api/awenetworkXYZ/tasks",
+            "/api/founderXYZ",
+            "/api/storefrontXYZ/orders",
+            "/api/i18nXYZ/messages",
+            "/api/verifierXYZ/net",
+            "/api/onecoin/priceXYZ",
+            "/api/onecoin/prices",
+        ] {
+            assert!(!super::is_economy_dispatch_path(path), "{path}");
+            assert_eq!(allowed_methods_for_path(path), None, "{path}");
+            assert!(super::options_response(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn site_domain_prefix_excludes_exact_publish_sibling() {
+        // Dispatch and the table share is_site_domain_path, so
+        // the POST-only exact sibling is never claimed by the
+        // parameterized GET/DELETE domain route.
+        assert!(!super::is_site_domain_path("/api/sites/publish"));
+        assert_eq!(
+            allowed_methods_for_path("/api/sites/publish"),
+            Some("POST")
+        );
+        // Real domains keep their existing shape, empty suffix
+        // and trailing-slash publish form included, and prefix
+        // lookalikes without the slash stay unknown routes.
+        for path in ["/api/sites/example.awe", "/api/sites/", "/api/sites/publish/"] {
+            assert!(super::is_site_domain_path(path), "{path}");
+            assert_eq!(
+                allowed_methods_for_path(path),
+                Some("GET, DELETE"),
+                "{path}"
+            );
+        }
+        for path in ["/api/sites", "/api/sitesXYZ", "/api/sitesXYZ/example.awe"] {
+            assert!(!super::is_site_domain_path(path), "{path}");
+        }
+        assert_eq!(allowed_methods_for_path("/api/sitesXYZ"), None);
+    }
+
+    #[test]
+    fn announce_gates_match_the_forms_the_economy_handler_runs() {
+        // The handler accepts trailing slashes, so a window or
+        // listing opened through that form must still announce
+        // immediately; the founder gate used to compare the raw
+        // target exactly and silently skipped those forms (and
+        // any query string, which callers strip before asking).
+        for path in [
+            "/api/founder/verifier/window",
+            "/api/founder/verifier/window/",
+            "/api/founder/verifier/window//",
+        ] {
+            assert!(super::is_founder_window_path(path), "{path}");
+            assert_eq!(allowed_methods_for_path(path), Some("POST"), "{path}");
+        }
+        for path in [
+            "/api/storefront/products",
+            "/api/storefront/products/",
+            "/api/storefront/products/3/update",
+            "/api/storefront/products/3/update/",
+            "/api/storefront/products/3/deactivate",
+        ] {
+            assert!(
+                super::is_storefront_product_mutation_path(path),
+                "{path}"
+            );
+        }
+        // Lookalike siblings glued to the prefix, read-only
+        // shapes, and unknown subpaths announce nothing: the
+        // bare starts_with prefix claimed the first two.
+        for path in [
+            "/api/founder/verifier/windowXYZ",
+            "/api/founder/verifier/windows",
+            "/api/founder/verifier/window/extra",
+        ] {
+            assert!(!super::is_founder_window_path(path), "{path}");
+            assert_eq!(allowed_methods_for_path(path), None, "{path}");
+        }
+        for path in [
+            "/api/storefront/productsXYZ",
+            "/api/storefront/productsXYZ/3/update",
+            "/api/storefront/products/3",
+            "/api/storefront/products/3/delete",
+            "/api/storefront/products//update",
+            "/api/storefront/products/3/update/extra",
+            "/api/storefront/orders",
+        ] {
+            assert!(
+                !super::is_storefront_product_mutation_path(path),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn head_strip_keeps_headers_and_content_length_drops_body() {
+        let full = super::http_response_with_allow(
+            "405 Method Not Allowed",
+            "application/json; charset=utf-8",
+            "{\"allow\":\"POST\"}",
+            Some("POST"),
+        );
+        let stripped = String::from_utf8(super::strip_http_body(full)).unwrap();
+        assert!(stripped.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"), "{stripped}");
+        assert!(stripped.contains("\r\nAllow: POST\r\n"), "{stripped}");
+        // Content-Length still names the GET body's length (16),
+        // even though no body bytes follow the header terminator.
+        assert!(stripped.contains("\r\nContent-Length: 16\r\n"), "{stripped}");
+        assert!(stripped.ends_with("\r\n\r\n"), "{stripped}");
+        assert!(!stripped.contains("allow"), "{stripped}");
+    }
+
+    #[test]
+    fn unknown_paths_have_no_allow_entry() {
+        assert_eq!(allowed_methods_for_path("/api/does-not-exist"), None);
+        assert_eq!(allowed_methods_for_path("/api/storage/nope"), None);
+    }
+
+    #[test]
+    fn site_host_paths_are_get_only() {
+        let site = "a".repeat(64);
+        for path in [
+            format!("/site/{site}"),
+            format!("/site/{site}/"),
+            format!("/site/{site}/index.html"),
+            format!("/site/{site}/assets/app.js"),
+            // Uppercase hex ids dispatch the same way (the id is
+            // lowercased before lookup), so they are known too.
+            format!("/site/{}/index.html", "A".repeat(64)),
+        ] {
+            assert_eq!(allowed_methods_for_path(&path), Some("GET"), "{path}");
+        }
+        let response =
+            String::from_utf8(super::options_response(&format!("/site/{site}/index.html")).unwrap())
+                .unwrap();
+        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n"), "{response}");
+        // The 405 for a wrong method names GET in both the header
+        // and the JSON field, from the static table alone.
+        let response = String::from_utf8(super::method_not_allowed_response(
+            allowed_methods_for_path(&format!("/site/{site}/index.html")),
+        ))
+        .unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+            "{response}"
+        );
+        assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
+        assert!(response.contains(r#""allow":"GET""#), "{response}");
+    }
+
+    #[test]
+    fn malformed_site_paths_have_no_allow_entry() {
+        let site = "a".repeat(64);
+        for path in [
+            "/site".to_string(),
+            "/site/".to_string(),
+            "/site/abc/index.html".to_string(),
+            format!("/site/{}/index.html", "a".repeat(63)),
+            format!("/site/{}g/index.html", "a".repeat(63)),
+            // Extra characters glued to a full id are not the id.
+            format!("/site/{site}extra/index.html"),
+            format!("/siteXYZ/{site}/index.html"),
+        ] {
+            assert_eq!(allowed_methods_for_path(&path), None, "{path}");
+            assert!(super::options_response(&path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn bootstrap_gates_only_block_methods_that_run_a_handler() {
+        // Correct methods on gated routes stay gated (503 while
+        // bootstrap is pending); HEAD routes as GET before this.
+        for (method, path) in [
+            ("GET", "/api/network/topology"),
+            ("GET", "/api/network/control"),
+            ("POST", "/api/network/control"),
+            ("GET", "/api/users"),
+            ("GET", "/api/users/abc"),
+            ("POST", "/api/users/register"),
+            ("POST", "/api/auth/login"),
+            ("GET", "/api/admin/users"),
+            ("POST", "/api/admin/users/role"),
+            ("GET", "/api/sites"),
+            ("GET", "/api/sites/example.awe"),
+            ("DELETE", "/api/sites/example.awe"),
+            ("POST", "/api/sites/publish"),
+        ] {
+            assert!(
+                super::known_route_accepts_method(method, path),
+                "{method} {path} must stay bootstrap-gated"
+            );
+        }
+        // Wrong methods never run a handler, so the gates must not
+        // mask the honest 405 with a bootstrap 503.
+        for (method, path) in [
+            ("DELETE", "/api/network/topology"),
+            ("PUT", "/api/network/control"),
+            ("DELETE", "/api/users"),
+            ("PUT", "/api/users/abc"),
+            ("GET", "/api/users/register"),
+            ("GET", "/api/auth/login"),
+            ("DELETE", "/api/admin/users"),
+            ("GET", "/api/admin/users/role"),
+            ("PUT", "/api/sites/example.awe"),
+            ("DELETE", "/api/sites/publish"),
+        ] {
+            assert!(
+                !super::known_route_accepts_method(method, path),
+                "{method} {path} must fall through to 405, not 503"
+            );
+        }
+        // Unknown paths under gated prefixes are 404 before and
+        // after bootstrap, never a bootstrap 503.
+        for path in ["/api/auth/nope", "/api/admin/nope"] {
+            assert!(
+                !super::known_route_accepts_method("GET", path),
+                "GET {path} must fall through to 404, not 503"
+            );
+            assert_eq!(allowed_methods_for_path(path), None, "{path}");
         }
     }
 }

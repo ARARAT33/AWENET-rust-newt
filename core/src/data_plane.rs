@@ -358,6 +358,111 @@ impl StorageManifestTransfer {
     }
 }
 
+/// Outcome a receiving node reports for one replicated manifest.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestAckStatus {
+    /// The manifest was validated, sanitized and persisted by the receiver.
+    Accepted,
+    /// The receiver already held a manifest for this `file_id`; the peer
+    /// copy was not written (never-overwrite). This confirms the receiver
+    /// holds *a* manifest for the file, not byte-identical content.
+    AlreadyPresent,
+    /// The receiver refused the manifest; `reason` says why.
+    Rejected,
+}
+
+/// Hard ceiling for a manifest ACK rejection reason on the wire.
+pub const MAX_MANIFEST_ACK_REASON_BYTES: usize = 256;
+
+/// Acknowledgement for one `StorageManifestTransfer`, sent back over
+/// `STORAGE_STREAM` by the receiving node. Bound to the exact transfer by
+/// `manifest_hash` (blake3 of the `manifest_json` bytes as transmitted),
+/// to the file by `file_id`, and to the acknowledging node by `sender`,
+/// which receivers of the ACK must check against the transport-authenticated
+/// sender. The transfer frame itself is unchanged, so older peers still
+/// import replicated manifests; they simply never ACK, and senders must
+/// report such deliveries as unconfirmed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StorageManifestAck {
+    pub version: u16,
+    /// The acknowledging node (the manifest receiver).
+    pub sender: [u8; 32],
+    pub file_id: [u8; 32],
+    /// blake3 of the acknowledged transfer's `manifest_json` bytes.
+    pub manifest_hash: [u8; 32],
+    pub status: ManifestAckStatus,
+    /// Bounded rejection reason; empty unless `status` is `Rejected`.
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl StorageManifestAck {
+    pub fn new(
+        sender: [u8; 32],
+        file_id: [u8; 32],
+        manifest_hash: [u8; 32],
+        status: ManifestAckStatus,
+        reason: String,
+    ) -> Self {
+        Self {
+            version: STORAGE_PROTOCOL_VERSION,
+            sender,
+            file_id,
+            manifest_hash,
+            status,
+            reason,
+        }
+    }
+
+    /// ACK for a received transfer, hashing its manifest bytes exactly as
+    /// transmitted so the sender can correlate it with the copy it sent.
+    pub fn for_transfer(
+        sender: [u8; 32],
+        transfer: &StorageManifestTransfer,
+        status: ManifestAckStatus,
+        reason: String,
+    ) -> Self {
+        Self::new(
+            sender,
+            transfer.file_id,
+            *blake3::hash(transfer.manifest_json.as_bytes()).as_bytes(),
+            status,
+            reason,
+        )
+    }
+
+    pub fn verify(&self) -> Result<(), String> {
+        if self.version != STORAGE_PROTOCOL_VERSION {
+            return Err("unsupported storage manifest ack version".into());
+        }
+        if self.reason.len() > MAX_MANIFEST_ACK_REASON_BYTES
+            || self.reason.chars().any(|c| c.is_control())
+        {
+            return Err("storage manifest ack reason out of bounds".into());
+        }
+        match self.status {
+            ManifestAckStatus::Rejected if self.reason.is_empty() => {
+                Err("rejected storage manifest ack must carry a reason".into())
+            }
+            ManifestAckStatus::Rejected => Ok(()),
+            _ if !self.reason.is_empty() => {
+                Err("non-rejected storage manifest ack must not carry a reason".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this ACK confirms the receiver holds a manifest for the file.
+    pub fn is_confirmation(&self) -> bool {
+        matches!(
+            self.status,
+            ManifestAckStatus::Accepted | ManifestAckStatus::AlreadyPresent
+        )
+    }
+}
+
 /// A decoded frame received on the shared stream 200.
 ///
 /// Stream 200 is historically shared by `STORAGE_STREAM` (this module) and
@@ -372,6 +477,7 @@ pub enum Stream200Frame {
     StorageRequest(StorageShardRequest),
     StorageTransfer(StorageShardTransfer),
     StorageManifest(StorageManifestTransfer),
+    StorageManifestAck(StorageManifestAck),
 }
 
 /// Payload-aware demultiplexer for the shared stream 200.
@@ -410,6 +516,12 @@ pub fn demux_stream_200(bytes: &[u8]) -> Option<Stream200Frame> {
     if let Ok(manifest) = serde_json::from_slice::<StorageManifestTransfer>(bytes) {
         if manifest.verify().is_ok() {
             return Some(Stream200Frame::StorageManifest(manifest));
+        }
+        return None;
+    }
+    if let Ok(ack) = serde_json::from_slice::<StorageManifestAck>(bytes) {
+        if ack.verify().is_ok() {
+            return Some(Stream200Frame::StorageManifestAck(ack));
         }
         return None;
     }
@@ -610,6 +722,75 @@ mod tests {
         );
         wrong_version.version = STORAGE_PROTOCOL_VERSION + 1;
         assert!(wrong_version.verify().is_err());
+    }
+
+    #[test]
+    fn manifest_ack_binds_transfer_and_demuxes() {
+        let file_id = [2u8; 32];
+        let manifest = format!(r#"{{"file_id":"{}"}}"#, hex::encode(file_id));
+        let transfer = StorageManifestTransfer::new([1; 32], file_id, manifest);
+        for status in [
+            ManifestAckStatus::Accepted,
+            ManifestAckStatus::AlreadyPresent,
+        ] {
+            let ack = StorageManifestAck::for_transfer([9; 32], &transfer, status, String::new());
+            assert!(ack.verify().is_ok());
+            assert!(ack.is_confirmation());
+            assert_eq!(ack.sender, [9; 32]);
+            assert_eq!(ack.file_id, file_id);
+            assert_eq!(
+                ack.manifest_hash,
+                *blake3::hash(transfer.manifest_json.as_bytes()).as_bytes()
+            );
+            match demux_stream_200(&serde_json::to_vec(&ack).unwrap()) {
+                Some(Stream200Frame::StorageManifestAck(decoded)) => assert_eq!(decoded, ack),
+                other => panic!("manifest ack misrouted: {other:?}"),
+            }
+        }
+        let rejected = StorageManifestAck::for_transfer(
+            [9; 32],
+            &transfer,
+            ManifestAckStatus::Rejected,
+            "manifest store full".into(),
+        );
+        assert!(rejected.verify().is_ok());
+        assert!(!rejected.is_confirmation());
+        match demux_stream_200(&serde_json::to_vec(&rejected).unwrap()) {
+            Some(Stream200Frame::StorageManifestAck(decoded)) => assert_eq!(decoded, rejected),
+            other => panic!("rejected manifest ack misrouted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn manifest_ack_rejects_unbounded_or_inconsistent_reasons() {
+        let base = |status, reason: String| {
+            StorageManifestAck::new([9; 32], [2; 32], [3; 32], status, reason)
+        };
+        // Rejected without a reason, accepted with one, oversized reason,
+        // control characters, and wrong version are all refused and never
+        // routed by the demultiplexer.
+        for ack in [
+            base(ManifestAckStatus::Rejected, String::new()),
+            base(ManifestAckStatus::Accepted, "smuggled".into()),
+            base(
+                ManifestAckStatus::Rejected,
+                "x".repeat(MAX_MANIFEST_ACK_REASON_BYTES + 1),
+            ),
+            base(ManifestAckStatus::Rejected, "bad\nreason".into()),
+            {
+                let mut ack = base(ManifestAckStatus::Accepted, String::new());
+                ack.version = STORAGE_PROTOCOL_VERSION + 1;
+                ack
+            },
+        ] {
+            assert!(ack.verify().is_err(), "must reject: {ack:?}");
+            assert_eq!(demux_stream_200(&serde_json::to_vec(&ack).unwrap()), None);
+        }
+        // A manifest ACK must never decode as a shard ACK or a transfer.
+        let ack = base(ManifestAckStatus::Accepted, String::new());
+        let bytes = serde_json::to_vec(&ack).unwrap();
+        assert!(serde_json::from_slice::<StorageShardAck>(&bytes).is_err());
+        assert!(serde_json::from_slice::<StorageManifestTransfer>(&bytes).is_err());
     }
 
     #[test]

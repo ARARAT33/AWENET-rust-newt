@@ -73,10 +73,20 @@ test('replicate action offered only with a known peer and valid file id', () => 
   assert.doesNotMatch(badId, /replicate-manifest/);
 });
 
-test('replication summary never claims confirmed storage', () => {
-  const sent = summarize({ status: 'sent', confirmed: false, recipient: 'c'.repeat(64), rtt_ms: 7 });
+test('replication summary claims confirmation only on a peer ACK', () => {
+  const sent = summarize({ status: 'sent', confirmed: false, ack_status: 'timeout', recipient: 'c'.repeat(64), rtt_ms: 7 });
   assert.match(sent, /NOT confirmed/);
   assert.match(sent, /RTT 7 ms/);
+  const accepted = summarize({ status: 'sent', confirmed: true, ack_status: 'accepted', recipient: 'c'.repeat(64), rtt_ms: 7 });
+  assert.match(accepted, /ACKed that it stored/);
+  assert.doesNotMatch(accepted, /NOT confirmed/);
+  const present = summarize({ status: 'sent', confirmed: true, ack_status: 'already_present', recipient: 'c'.repeat(64) });
+  assert.match(present, /already holds a manifest/);
+  const rejected = summarize({ status: 'rejected', confirmed: false, ack_status: 'rejected', ack_reason: 'manifest store is full', recipient: 'c'.repeat(64) });
+  assert.match(rejected, /rejected the manifest: manifest store is full/);
+  assert.match(rejected, /NOT stored/);
+  // A confirmed flag without a recognized ACK status is not trusted.
+  assert.match(summarize({ status: 'sent', confirmed: true, recipient: 'c'.repeat(64) }), /NOT confirmed/);
   assert.match(summarize({ status: 'error', error: 'recipient is not a known peer' }), /not sent/);
   assert.match(summarize(null), /not sent/);
 });

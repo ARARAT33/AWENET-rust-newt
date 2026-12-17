@@ -89,6 +89,19 @@ impl Identity {
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.signing_key.sign(message).to_bytes()
     }
+    /// Strict verification for untrusted announcements (33ID contract
+    /// v1): additionally rejects small-order public keys and
+    /// malleated (non-canonical S) signatures that lax verification
+    /// may accept.
+    pub fn verify_strict(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+        VerifyingKey::from_bytes(public_key)
+            .ok()
+            .and_then(|k| {
+                k.verify_strict(message, &Signature::from_bytes(signature))
+                    .ok()
+            })
+            .is_some()
+    }
     pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
         VerifyingKey::from_bytes(public_key)
             .ok()

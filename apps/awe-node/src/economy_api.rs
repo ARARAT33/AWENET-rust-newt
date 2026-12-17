@@ -551,8 +551,78 @@ fn spec_from_json(value: &serde_json::Value) -> Result<WorkTaskSpec, String> {
     })
 }
 
+/// Segments of a canonical economy path, or None for a form the
+/// UI dispatch never routes here. Origin-form paths start with a
+/// single `/`: `//api/...` and `api/...` (no leading slash) used
+/// to segment identically to `/api/...` after `trim_matches('/')`,
+/// so the allowed-methods table claimed those routes existed
+/// (OPTIONS answered 204 + Allow) while dispatch answered the
+/// allowed method itself with a 405 naming that same method.
+/// Trailing slashes stay accepted, as `handle` has always
+/// accepted them for the prefix routes; empty inner segments
+/// (`/api//tasks`) match no route and stay unknown.
+fn economy_segments(path: &str) -> Option<Vec<&str>> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    Some(path.trim_matches('/').split('/').collect())
+}
+
 /// Entry point used by the node UI server for economy endpoints.
 #[allow(clippy::too_many_arguments)]
+/// Real methods per economy route, mirroring the `handle` match
+/// below arm for arm. This is the single source the UI layer
+/// uses for OPTIONS 204 + Allow and for 405 responses, so the
+/// advertised methods cannot drift from the actual routing.
+/// Parameterized `id` segments match any single segment: the
+/// route shape is known even when the id later fails to parse
+/// (that stays a 400 for the correct method).
+pub fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
+    let segments = economy_segments(path)?;
+    Some(match segments.as_slice() {
+        ["api", "onecoin", "price"]
+        | ["api", "i18n", "messages"]
+        | ["api", "awenetwork", "task", _]
+        | ["api", "awenetwork", "profile"]
+        | ["api", "founder", "identity"]
+        | ["api", "founder", "overview"]
+        | ["api", "founder", "passkey", "status"]
+        | ["api", "storefront", "network"]
+        | ["api", "storefront", "seller"]
+        | ["api", "verifier", "net"] => "GET",
+        ["api", "awenetwork", "tasks"]
+        | ["api", "storefront", "products"]
+        | ["api", "storefront", "orders"] => "GET, POST",
+        ["api", "awenetwork", "task", _, "accept"]
+        | ["api", "awenetwork", "task", _, "submit"]
+        | ["api", "awenetwork", "submission", _, "resubmit"]
+        | ["api", "awenetwork", "suggest"]
+        | ["api", "founder", "passkey", "register", "options"]
+        | ["api", "founder", "passkey", "register"]
+        | ["api", "founder", "passkey", "step-up", "options"]
+        | ["api", "founder", "passkey", "step-up"]
+        | ["api", "founder", "price"]
+        | ["api", "founder", "submissions", _, "approve"]
+        | ["api", "founder", "submissions", _, "approve-team"]
+        | ["api", "founder", "submissions", _, "reject"]
+        | ["api", "founder", "submissions", _, "revise"]
+        | ["api", "founder", "tasks", _, "close"]
+        | ["api", "founder", "tasks", _, "cancel"]
+        | ["api", "founder", "suggestions", _, "approve"]
+        | ["api", "founder", "store", "orders", _, "resolve"]
+        | ["api", "founder", "store", "orders", _, "refund"]
+        | ["api", "storefront", "products", _, "update"]
+        | ["api", "storefront", "products", _, "deactivate"]
+        | ["api", "storefront", "orders", _, "confirm"]
+        | ["api", "storefront", "orders", _, "dispute"]
+        | ["api", "verifier", "reports"]
+        | ["api", "founder", "verifier", "enroll"]
+        | ["api", "founder", "verifier", "retire"]
+        | ["api", "founder", "verifier", "window"] => "POST",
+        _ => return None,
+    })
+}
+
 pub fn handle(
     method: &str,
     target: &str,
@@ -571,10 +641,23 @@ pub fn handle(
         None => (target, ""),
     };
     if method == "OPTIONS" {
-        return ok(serde_json::json!({ "status": "ok" }));
+        // Known economy route: 204, no body (the UI layer adds the
+        // real Allow header from allowed_methods_for_path before
+        // this handler is even reached). Unknown paths fall
+        // through to the 404 arm below instead of claiming ok.
+        if allowed_methods_for_path(path).is_some() {
+            return ("204 No Content", JSON_MIME, String::new());
+        }
     }
     let params = parse_query(query);
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    // Same canonical-form gate as the allowed-methods table, so
+    // the handler and the advertised methods cannot disagree:
+    // non-canonical forms are unknown endpoints (404) for every
+    // method, never a handler run or a 405 naming the method
+    // that was just refused.
+    let Some(segments) = economy_segments(path) else {
+        return err(404, format!("unknown economy endpoint: {method} {path}"));
+    };
     let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     match (method, segments.as_slice()) {
         ("GET", ["api", "onecoin", "price"]) => price_public(economy_state),
@@ -769,7 +852,22 @@ pub fn handle(
             verifier_state,
             verifier_path,
         ),
-        _ => err(404, format!("unknown economy endpoint: {method} {path}")),
+        // A known economy route with the wrong method is an honest
+        // 405 naming the allowed methods (the UI layer turns the
+        // status into the real Allow header); unknown paths 404.
+        _ => match allowed_methods_for_path(path) {
+            Some(allow) => (
+                "405 Method Not Allowed",
+                JSON_MIME,
+                serde_json::json!({
+                    "status": "error",
+                    "error": "method_not_allowed",
+                    "allow": allow,
+                })
+                .to_string(),
+            ),
+            None => err(404, format!("unknown economy endpoint: {method} {path}")),
+        },
     }
 }
 
@@ -3320,5 +3418,79 @@ mod tests {
             &marketplace_state,
         );
         assert_eq!(status, "400 Bad Request", "{response}");
+    }
+
+    #[test]
+    fn wrong_method_on_known_economy_route_is_405_and_options_is_honest() {
+        let founder = identity("api-methods");
+        let dir = temp_dir("methods");
+        let (economy, _created) = load_or_create(&founder, &dir.join("economy.json"));
+        let economy_state: EconomyState = Arc::new(Mutex::new(economy));
+        let ledger: LedgerState = Arc::new(Mutex::new(OnecoinLedger::default()));
+        let verifier_state: VerifierNetState = Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
+        let marketplace_state = Arc::new(Mutex::new(RemoteCatalog::new()));
+        let call = |method: &str, target: &str| {
+            handle(
+                method,
+                target,
+                "",
+                &founder,
+                &ledger,
+                &economy_state,
+                &dir.join("economy.json"),
+                &dir.join("ledger.json"),
+                &verifier_state,
+                &dir.join("verifier-net.json"),
+                &marketplace_state,
+            )
+        };
+        // DELETE on a GET,POST route: 405 naming both methods.
+        let (status, _mime, response) = call("DELETE", "/api/awenetwork/tasks");
+        assert_eq!(status, "405 Method Not Allowed", "{response}");
+        assert!(response.contains(r#""allow":"GET, POST""#), "{response}");
+        // GET on a POST-only parameterized route: 405 naming POST.
+        let (status, _mime, response) = call("GET", "/api/storefront/orders/3/confirm");
+        assert_eq!(status, "405 Method Not Allowed", "{response}");
+        assert!(response.contains(r#""allow":"POST""#), "{response}");
+        // OPTIONS on a known route: 204 with no body; on an
+        // unknown economy path it stays 404, never a blanket ok.
+        let (status, _mime, response) = call("OPTIONS", "/api/onecoin/price");
+        assert_eq!(status, "204 No Content", "{response}");
+        assert!(response.is_empty(), "{response}");
+        let (status, _mime, _response) = call("OPTIONS", "/api/awenetwork/nope");
+        assert_eq!(status, "404 Not Found");
+        let (status, _mime, _response) = call("DELETE", "/api/awenetwork/nope");
+        assert_eq!(status, "404 Not Found");
+        // Trailing-slash forms the handler accepts stay known
+        // routes with the same methods, price route included.
+        assert_eq!(allowed_methods_for_path("/api/onecoin/price/"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/tasks/"),
+            Some("GET, POST")
+        );
+        let (status, _mime, response) = call("GET", "/api/onecoin/price/");
+        assert_eq!(status, "200 OK", "{response}");
+        let (status, _mime, response) = call("DELETE", "/api/onecoin/price/");
+        assert_eq!(status, "405 Method Not Allowed", "{response}");
+        assert!(response.contains(r#""allow":"GET""#), "{response}");
+        let (status, _mime, response) = call("OPTIONS", "/api/onecoin/price/");
+        assert_eq!(status, "204 No Content", "{response}");
+        assert!(response.is_empty(), "{response}");
+        // Non-canonical forms are unknown for every method: no
+        // Allow entry, no handler run, no 405 naming the refused
+        // method. `//api/...` and `api/...` are not `/api/...`.
+        for path in [
+            "//api/onecoin/price",
+            "api/onecoin/price",
+            "//api/awenetwork/tasks",
+            "api/awenetwork/tasks",
+            "/api//awenetwork/tasks",
+        ] {
+            assert_eq!(allowed_methods_for_path(path), None, "{path}");
+            for method in ["GET", "POST", "DELETE", "OPTIONS"] {
+                let (status, _mime, response) = call(method, path);
+                assert_eq!(status, "404 Not Found", "{method} {path}: {response}");
+            }
+        }
     }
 }

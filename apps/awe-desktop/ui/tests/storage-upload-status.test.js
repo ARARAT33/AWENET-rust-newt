@@ -86,3 +86,19 @@ test('upload result is restored after refresh re-renders the storage screen', ()
   );
   assert.doesNotMatch(handler, /remote replica transfers/);
 });
+
+test('manifest auto-replication counts only ACK-confirmed peers', () => {
+  const summary = summarize({
+    status: 'stored', file_id: 'b'.repeat(64), stored_local: 1, sent_remote: 2,
+    failures: [],
+    manifest_replication: [
+      { confirmed: true, ack_status: 'accepted' },
+      { confirmed: false, ack_status: 'timeout' },
+      { confirmed: true, ack_status: 'rejected' }
+    ]
+  });
+  assert.match(summary, /Manifest auto-replication ACK-confirmed by 1\/3 placement peers/);
+  const none = summarize({ status: 'stored', file_id: 'b'.repeat(64),
+    stored_local: 1, sent_remote: 0, failures: [] });
+  assert.match(none, /no remote placement peers reported/);
+});

@@ -44,6 +44,7 @@ impl Default for NetworkPolicy {
                 crate::marketplace_sync::MARKETPLACE_SYNC_STREAM,
                 crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM,
                 crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM,
+                crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM,
             ],
         }
     }
@@ -91,16 +92,23 @@ pub fn load_or_create(path: &Path) -> Result<NetworkPolicy, String> {
 
         // Migrate only exact historical default allowlists. Custom operator
         // allowlists remain untouched and must explicitly opt into new streams.
-        let mut legacy_default = NetworkPolicy::default();
-        legacy_default.allowed_streams.retain(|stream| {
-            *stream != crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM
-                && *stream != crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM
-        });
-        let mut network_sync_default = legacy_default.clone();
-        network_sync_default
-            .allowed_streams
-            .push(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM);
-        if policy == legacy_default || policy == network_sync_default {
+        // Historical defaults, oldest first: before network-control sync
+        // (204), with 204 but before user-registry sync (205), and with
+        // 204+205 but before peer-identity gossip (206).
+        let historical_default = |excluded: &[u32]| {
+            let mut historical = NetworkPolicy::default();
+            historical
+                .allowed_streams
+                .retain(|stream| !excluded.contains(stream));
+            historical
+        };
+        let gossip = crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM;
+        let network_control = crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM;
+        let user_registry = crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM;
+        if policy == historical_default(&[network_control, user_registry, gossip])
+            || policy == historical_default(&[user_registry, gossip])
+            || policy == historical_default(&[gossip])
+        {
             policy = NetworkPolicy::default();
             save(&policy, path)?;
         }
@@ -157,6 +165,7 @@ mod tests {
         assert!(policy.allows_stream(crate::marketplace_sync::MARKETPLACE_SYNC_STREAM));
         assert!(policy.allows_stream(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM));
         assert!(policy.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(policy.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
         assert!(!policy.allows_stream(999_999));
     }
 
@@ -184,12 +193,14 @@ mod tests {
         legacy.allowed_streams.retain(|stream| {
             *stream != crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM
                 && *stream != crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM
+                && *stream != crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM
         });
         save(&legacy, &legacy_path).unwrap();
 
         let migrated = load_or_create(&legacy_path).unwrap();
         assert!(migrated.allows_stream(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM));
         assert!(migrated.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(migrated.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
 
         let previous_network_sync_path = root.join("previous-network-sync-policy.json");
         let mut previous_network_sync = legacy.clone();
@@ -199,6 +210,18 @@ mod tests {
         save(&previous_network_sync, &previous_network_sync_path).unwrap();
         let migrated_again = load_or_create(&previous_network_sync_path).unwrap();
         assert!(migrated_again.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(migrated_again.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
+
+        // The immediately previous default (204+205, before gossip
+        // stream 206 existed) also migrates.
+        let previous_default_path = root.join("previous-default-policy.json");
+        let mut previous_default = NetworkPolicy::default();
+        previous_default.allowed_streams.retain(|stream| {
+            *stream != crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM
+        });
+        save(&previous_default, &previous_default_path).unwrap();
+        let migrated_gossip = load_or_create(&previous_default_path).unwrap();
+        assert!(migrated_gossip.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
 
         let custom_path = root.join("custom-policy.json");
         let mut custom = legacy;
@@ -207,6 +230,7 @@ mod tests {
         let preserved = load_or_create(&custom_path).unwrap();
         assert!(!preserved.allows_stream(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM));
         assert!(!preserved.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(!preserved.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
         assert_eq!(preserved.max_message_bytes, custom.max_message_bytes);
 
         let _ = fs::remove_dir_all(root);

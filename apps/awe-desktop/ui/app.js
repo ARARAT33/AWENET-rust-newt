@@ -1,6 +1,6 @@
 const view=document.getElementById("view"),title=document.getElementById("pageTitle"),navs=[...document.querySelectorAll(".nav")];
 const pages={dashboard:["Home","Everything important in one place"],browser:["Browser","Open AWE sites and the web in a separate browser view"],node:["My Node","Your identity, runtime and listening endpoint"],network:["Peers & Connections","Discover and connect to AWEp2P nodes"],federation:["AWENET","Build Nodes, Data Centres and Data Groups"],storage:["Storage","Local and distributed data plane"],messenger:["Messenger","Peer-to-peer messaging"],communities:["Groups & Channels","Real peer communities over AWE transport"],store:["AWEStore","AWE modules and services"],security:["Security","Identity, transport and trust"],diagnostics:["Diagnostics","Health checks and runtime inspection"],settings:["Settings","Application configuration"]};
-let live={status:"starting",node_id:"loading",node_address:"loading",transport:"loading",ui:"connecting",peers:[],node:{},storage:{},security:{},passkeys:{},federation:{},manifests:null,lastUpdated:null};
+let live={status:"starting",node_id:"loading",node_address:"loading",transport:"loading",ui:"connecting",peers:[],node:{},storage:{},security:{},passkeys:{},federation:{},manifests:null,gossipMetrics:null,lastUpdated:null};
 
 function apiBase(){
  if(location.protocol==="http:"||location.protocol==="https:")return location.origin;
@@ -86,9 +86,9 @@ async function loadMessenger(){
 }
 async function refresh(){
  const results=await Promise.allSettled([
-  api("/api/status"),api("/api/node"),api("/api/storage"),api("/api/security"),api("/api/federation"),api("/api/security/passkeys"),api("/api/storage/manifests")
+  api("/api/status"),api("/api/node"),api("/api/storage"),api("/api/security"),api("/api/federation"),api("/api/security/passkeys"),api("/api/storage/manifests"),api("/api/identity/gossip/metrics")
  ]);
- const [status,node,storage,security,federation,passkeys,manifests]=results.map(x=>x.status==="fulfilled"?x.value:null);
+ const [status,node,storage,security,federation,passkeys,manifests,gossipMetrics]=results.map(x=>x.status==="fulfilled"?x.value:null);
  if(status||node){
   live={
    ...live,
@@ -98,13 +98,14 @@ async function refresh(){
    security:security||live.security,
    federation:federation||live.federation,
    passkeys:passkeys||live.passkeys,
-   manifests:manifests
+   manifests:manifests,
+   gossipMetrics:gossipMetrics
   };
   if(!status)live.status=live.status||"online";
   live.lastUpdated=new Date();
   setConnection(true);
  }else{
-  live={...live,status:"offline",ui:"disconnected",peers:[]};
+  live={...live,status:"offline",ui:"disconnected",peers:[],gossipMetrics:null};
   setConnection(false);
  }
 }
@@ -117,6 +118,19 @@ function esc(x){return String(x??"").replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&l
 function card(a,b,c="Live runtime"){return '<div class="card"><div class="metric-label">'+a+'</div><div class="metric">'+esc(b)+'</div><div class="muted">'+c+'</div></div>'}
 function panel(h,body,extra=""){return '<div class="section panel"><div class="section-head"><h2>'+h+'</h2>'+extra+'</div>'+body+'</div>'}
 function peerRows(){return live.peers.length?live.peers.map(p=>'<tr><td><div class="peer"><i class="peer-dot"></i><b>'+esc(p.id)+'</b></div></td><td>'+esc(p.address)+'</td><td>'+esc(p.last_seen)+'</td><td><span class="status"><i></i>Discovered</span></td></tr>').join(""):'<tr><td colspan="4" class="empty">No peers are currently known to this node.</td></tr>'}
+function gossipMetricsPanel(){
+ const m=live.gossipMetrics;
+ if(!m||typeof m!=="object")return panel("Peer gossip relay (stream 206)",'<div class="empty">Gossip relay metrics unavailable: the node did not return metrics (not connected or endpoint error). Nothing is shown rather than invented.</div>');
+ const row=(a,b)=>'<div class="list-row"><span>'+a+'</span><b>'+esc(b??0)+'</b></div>';
+ return panel("Peer gossip relay (stream 206)",'<div class="list">'+
+  row("Ack keys settled (this run)",m.ack_keys_settled_total)+
+  row("Ack keys unmatched (this run)",m.ack_keys_unmatched_total)+
+  row("Sent keys (this run)",m.sent_keys_total)+
+  row("Keys pending / delivered / skipped",String(m.keys_pending??0)+" / "+String(m.keys_delivered??0)+" / "+String(m.keys_skipped??0))+
+  row("Peers tracked / in backoff",String(m.peers_tracked??0)+" / "+String(m.peers_in_backoff??0))+
+  row("Send failures (this run)",m.send_failures_total)+
+  '</div><div class="notice" style="margin-top:10px">Live counters from GET /api/identity/gossip/metrics. Unmatched acks settled nothing (never sent, duplicate, or untracked peer). Counters reset on node restart.</div>');
+}
 function render(k){
  const p=pages[k]||pages.dashboard;navs.forEach(n=>n.classList.toggle("active",n.dataset.view===k));title.textContent=p[0];
  let body="";
@@ -173,7 +187,7 @@ function render(k){
  } else if(k==="diagnostics"){
   body='<div class="grid">'+card("Node",live.status.toUpperCase(),"Live API status")+card("API",live.ui,"Dashboard connection")+card("Peers",live.peers.length,"Known peers")+card("Endpoint",live.node_address,"Listen endpoint")+'</div>'+
   panel("Runtime diagnostics",'<div class="terminal"><div>$ GET /api/status</div><div class="green">200 · '+esc(live.status)+'</div><div>$ node</div><div class="green">'+esc(live.node_id)+'</div><div>$ peers</div><div class="green">'+live.peers.length+' known peer(s)</div></div>','<button class="primary" id="healthBtn">Run health check</button>')+
-  panel("Result",'<div id="healthResult" class="notice">Press “Run health check” to query the live node health endpoint.</div>');
+  panel("Result",'<div id="healthResult" class="notice">Press “Run health check” to query the live node health endpoint.</div>')+gossipMetricsPanel();
  } else if(k==="settings"){
   body=panel("Automatic runtime",'<div class="list"><div class="list-row"><span>Node API</span><b>'+esc(apiBase())+'</b></div><div class="list-row"><span>Connection</span><b>Automatic</b></div><div class="list-row"><span>Auto refresh</span><b>5 seconds</b></div><div class="list-row"><span>Storage</span><b>Node-managed</b></div></div>')+
   panel("Identity & security",'<div class="notice">AWEp2P manages the local node, identity, transport and storage automatically. There is no manual API endpoint configuration in the product UI.</div>');
@@ -280,11 +294,20 @@ async function loadStore(){
  }catch(e){box.innerHTML='<div class="empty">AWEStore unavailable: '+esc(e.message)+'</div>'}
 }
 function summarizeManifestReplication(result) {
+  if(result&&result.status==="rejected")
+    return "Peer "+(result.recipient||"unknown")+" rejected the manifest"+
+      (result.ack_reason?": "+result.ack_reason:"")+". It was NOT stored by the peer.";
   if(!result||result.status!=="sent")
     return "Manifest replication was not sent: "+((result&&result.error)||"unexpected node response")+".";
   const rtt=typeof result.rtt_ms==="number"?" (transport RTT "+result.rtt_ms+" ms)":"";
+  if(result.confirmed===true&&result.ack_status==="accepted")
+    return "Manifest sent to peer "+(result.recipient||"unknown")+rtt+
+      ". The peer ACKed that it stored the manifest.";
+  if(result.confirmed===true&&result.ack_status==="already_present")
+    return "Manifest sent to peer "+(result.recipient||"unknown")+rtt+
+      ". The peer ACKed that it already holds a manifest for this file.";
   return "Manifest sent to peer "+(result.recipient||"unknown")+rtt+
-    ". Delivery is NOT confirmed: there is no manifest ACK yet, so this does not prove the peer stored it.";
+    ". Delivery is NOT confirmed: no manifest ACK arrived, so this does not prove the peer stored it.";
 }
 function renderStorageManifests(data, peers) {
   const escHtml=x=>String(x??"").replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[c]));
@@ -325,7 +348,15 @@ function summarizeStorageUpload(result) {
     : 0;
   const status = result && result.status;
   const fileId = result && typeof result.file_id === "string" ? result.file_id : "unknown file";
-  const evidence = `${localWrites} local shard writes; ${ackResponses} remote ACK responses received (not peer-bound); ${ackWarnings.length} remote ACKs unknown; verified remote replicas: not established.`;
+  const manifestReplication = Array.isArray(result && result.manifest_replication)
+    ? result.manifest_replication : [];
+  const manifestConfirmed = manifestReplication.filter((r) =>
+    r && r.confirmed === true && (r.ack_status === "accepted" || r.ack_status === "already_present")
+  ).length;
+  const manifestEvidence = manifestReplication.length
+    ? ` Manifest auto-replication ACK-confirmed by ${manifestConfirmed}/${manifestReplication.length} placement peers.`
+    : " Manifest auto-replication: no remote placement peers reported.";
+  const evidence = `${localWrites} local shard writes; ${ackResponses} remote ACK responses received (not peer-bound); ${ackWarnings.length} remote ACKs unknown; verified remote replicas: not established.${manifestEvidence}`;
 
   if (errors.length || status === "partial") {
     return `Partial upload: ${fileId} · ${evidence} ${errors.length} transfer failures.`;
@@ -336,7 +367,7 @@ function summarizeStorageUpload(result) {
   if (status === "stored") {
     if (ackResponses > 0) return `Upload accepted: ${fileId} · ${evidence}`;
     if (localWrites > 0) {
-      return `Stored locally: ${fileId} · ${localWrites} local shard writes; no remote durability is confirmed.`;
+      return `Stored locally: ${fileId} · ${localWrites} local shard writes; no remote durability is confirmed.${manifestEvidence}`;
     }
     return `No durable placement confirmed: ${fileId} · ${evidence}`;
   }
