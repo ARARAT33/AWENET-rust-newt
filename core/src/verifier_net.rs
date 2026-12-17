@@ -53,6 +53,12 @@ pub const REPORT_GRACE_SECS: u64 = 24 * 3_600;
 /// pruned by `VerifierNet::close_expired`.
 pub const CLOSED_WINDOW_RETENTION_SECS: u64 = 30 * 24 * 3_600;
 pub const VERIFIER_NET_STORE_VERSION: u16 = 1;
+/// Default lifetime of a founder-signed verifier certificate (90
+/// days). Certificates are renewable by the founder before or after
+/// expiry; an expired certificate confers no authority.
+pub const VERIFIER_CERTIFICATE_TTL_SECS: u64 = 90 * 24 * 3_600;
+/// Hard ceiling on a certificate lifetime, however it is issued.
+pub const MAX_VERIFIER_CERTIFICATE_TTL_SECS: u64 = 365 * 24 * 3_600;
 pub const MAX_VERIFIER_NET_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const STORE_CONTEXT: &[u8] = b"AWENET-VERIFIER-NET-STORE/v1\0";
 
@@ -88,6 +94,8 @@ pub enum VerifierNetError {
     InvalidSignature,
     #[error("the verifier registry sequence is exhausted")]
     SequenceExhausted,
+    #[error("verifier certificate validity window is invalid (ttl must be 1..=365 days)")]
+    InvalidValidityWindow,
     #[error("the verifier registry is inconsistent or contains an invalid certificate")]
     InvalidRegistry,
     #[error("the verifier network snapshot is inconsistent")]
@@ -108,6 +116,36 @@ pub enum VerifierNetError {
 /// peer can validate it offline against the founder public key installed
 /// at genesis; the claimed AWE ID must also really derive from the
 /// verifier's public key.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Time-aware standing of a verifier certificate. Only `Active`
+/// confers authority; every other state fails closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CertificateStatus {
+    Active,
+    Expired,
+    NotYetValid,
+    Retired,
+    /// Issued before certificate expiry existed: no signed expiry,
+    /// so it is *not* trusted as active — the founder must renew it.
+    LegacyNoExpiry,
+}
+
+impl CertificateStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CertificateStatus::Active => "active",
+            CertificateStatus::Expired => "expired",
+            CertificateStatus::NotYetValid => "not_yet_valid",
+            CertificateStatus::Retired => "retired",
+            CertificateStatus::LegacyNoExpiry => "legacy_no_expiry",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerifierCertificate {
     pub verifier: AweId,
@@ -115,6 +153,18 @@ pub struct VerifierCertificate {
     pub enrolled_at_unix: u64,
     pub retired_at_unix: Option<u64>,
     pub sequence: u64,
+    /// When this certificate (re)issuance was signed. Inside the
+    /// founder-signed payload. `0`/absent only on legacy certificates
+    /// issued before expiry existed; omitted from serialization then
+    /// so their original founder signature still verifies.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub issued_at_unix: u64,
+    /// Expiry of this issuance (valid through this second), inside
+    /// the founder-signed payload: extending it breaks the founder
+    /// signature. Absent only on legacy certificates, which are
+    /// fail-closed (`LegacyNoExpiry`) until renewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_unix: Option<u64>,
     #[serde(with = "crate::serde_bytes_64")]
     pub founder_signature: [u8; 64],
 }
@@ -137,8 +187,64 @@ impl VerifierCertificate {
         founder_signed && self.verifier == AweId::from_public_key(&self.public_key)
     }
 
+    /// Structural only: not retired. This says nothing about the
+    /// validity window — authority checks must use
+    /// [`Self::is_active_at`] / [`Self::status_at`].
     pub fn is_active(&self) -> bool {
         self.retired_at_unix.is_none()
+    }
+
+    /// Effective issue time: the signed `issued_at_unix`, falling
+    /// back to first enrollment for legacy certificates.
+    pub fn issued_at(&self) -> u64 {
+        if self.issued_at_unix == 0 {
+            self.enrolled_at_unix
+        } else {
+            self.issued_at_unix
+        }
+    }
+
+    pub fn status_at(&self, now_unix: u64) -> CertificateStatus {
+        if self.retired_at_unix.is_some() {
+            return CertificateStatus::Retired;
+        }
+        let Some(expires_at_unix) = self.expires_at_unix else {
+            return CertificateStatus::LegacyNoExpiry;
+        };
+        if now_unix < self.issued_at() {
+            CertificateStatus::NotYetValid
+        } else if now_unix > expires_at_unix {
+            CertificateStatus::Expired
+        } else {
+            CertificateStatus::Active
+        }
+    }
+
+    /// Fail-closed authority check at `now_unix`: founder window
+    /// (issued..=expires) must contain `now`, not retired, and a
+    /// legacy no-expiry certificate never counts.
+    pub fn is_active_at(&self, now_unix: u64) -> bool {
+        self.status_at(now_unix) == CertificateStatus::Active
+    }
+
+    pub fn is_valid_at(&self, founder_public_key: &[u8; 32], now_unix: u64) -> bool {
+        self.is_valid(founder_public_key) && self.is_active_at(now_unix)
+    }
+
+    /// Signed-window sanity, independent of the signature: a new
+    /// certificate must carry both issue and expiry with a bounded
+    /// lifetime; only a fully legacy certificate (neither field)
+    /// is structurally acceptable, and it stays fail-closed.
+    fn validity_window_sane(&self) -> bool {
+        match self.expires_at_unix {
+            None => self.issued_at_unix == 0,
+            Some(expires) => {
+                let issued = self.issued_at();
+                issued >= self.enrolled_at_unix
+                    && expires > issued
+                    && expires - issued <= MAX_VERIFIER_CERTIFICATE_TTL_SECS
+            }
+        }
     }
 }
 
@@ -188,6 +294,10 @@ impl VerifierRegistry {
                 .is_some_and(|certificate| certificate.is_valid(&self.founder_public_key))
     }
 
+    /// Structural only (not retired, founder-signed). Authority
+    /// checks that know the time must use [`Self::is_active_at`]:
+    /// an expired / not-yet-valid / legacy certificate is not active
+    /// there even though this returns true.
     pub fn is_active(&self, verifier_public_key: &[u8; 32]) -> bool {
         self.validate().is_ok()
             && self
@@ -195,6 +305,29 @@ impl VerifierRegistry {
                 .is_some_and(|certificate| {
                     certificate.is_active() && certificate.is_valid(&self.founder_public_key)
                 })
+    }
+
+    /// Fail-closed authority check at `now_unix`.
+    pub fn is_active_at(&self, verifier_public_key: &[u8; 32], now_unix: u64) -> bool {
+        self.validate().is_ok()
+            && self
+                .certificate(verifier_public_key)
+                .is_some_and(|certificate| {
+                    certificate.is_valid_at(&self.founder_public_key, now_unix)
+                })
+    }
+
+    pub fn certificate_status_at(
+        &self,
+        verifier_public_key: &[u8; 32],
+        now_unix: u64,
+    ) -> Option<CertificateStatus> {
+        if self.validate().is_err() {
+            return None;
+        }
+        self.certificate(verifier_public_key)
+            .filter(|certificate| certificate.is_valid(&self.founder_public_key))
+            .map(|certificate| certificate.status_at(now_unix))
     }
 
     pub fn active_verifiers(&self) -> usize {
@@ -206,6 +339,18 @@ impl VerifierRegistry {
             .filter(|certificate| {
                 certificate.is_active() && certificate.is_valid(&self.founder_public_key)
             })
+            .count()
+    }
+
+    /// Verifiers whose certificate is actually in its validity
+    /// window at `now_unix` (expired/legacy excluded).
+    pub fn active_verifiers_at(&self, now_unix: u64) -> usize {
+        if self.validate().is_err() {
+            return 0;
+        }
+        self.verifiers
+            .iter()
+            .filter(|certificate| certificate.is_valid_at(&self.founder_public_key, now_unix))
             .count()
     }
 
@@ -224,6 +369,7 @@ impl VerifierRegistry {
                 || !public_keys.insert(certificate.public_key)
                 || !sequences.insert(certificate.sequence)
                 || !certificate.is_valid(&self.founder_public_key)
+                || !certificate.validity_window_sane()
                 || certificate
                     .retired_at_unix
                     .is_some_and(|retired| retired < certificate.enrolled_at_unix)
@@ -264,6 +410,7 @@ impl VerifierRegistry {
             &verifier.public.awe_id,
             &verifier.public.public_key,
             at_unix,
+            VERIFIER_CERTIFICATE_TTL_SECS,
         )
     }
 
@@ -277,46 +424,106 @@ impl VerifierRegistry {
         verifier_public_key: &[u8; 32],
         at_unix: u64,
     ) -> Result<VerifierCertificate, VerifierNetError> {
-        self.enroll_parts(founder, verifier_awe_id, verifier_public_key, at_unix)
+        self.enroll_parts(
+            founder,
+            verifier_awe_id,
+            verifier_public_key,
+            at_unix,
+            VERIFIER_CERTIFICATE_TTL_SECS,
+        )
     }
 
-    fn enroll_parts(
+    /// Enrolls with an explicit certificate lifetime (bounded by
+    /// [`MAX_VERIFIER_CERTIFICATE_TTL_SECS`]).
+    pub fn enroll_public_with_ttl(
         &mut self,
         founder: &Identity,
         verifier_awe_id: &AweId,
         verifier_public_key: &[u8; 32],
         at_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<VerifierCertificate, VerifierNetError> {
+        self.enroll_parts(founder, verifier_awe_id, verifier_public_key, at_unix, ttl_secs)
+    }
+
+    /// Founder renewal: re-issues the certificate of an enrolled
+    /// (active, expired or legacy no-expiry) verifier with a fresh
+    /// signed validity window and sequence, preserving first
+    /// enrollment. A retired verifier is not renewed — re-enroll it
+    /// explicitly. Renewal never extends authority backwards:
+    /// `at_unix` cannot predate the current issuance.
+    pub fn renew(
+        &mut self,
+        founder: &Identity,
+        verifier_public_key: &[u8; 32],
+        at_unix: u64,
+    ) -> Result<VerifierCertificate, VerifierNetError> {
+        self.renew_with_ttl(
+            founder,
+            verifier_public_key,
+            at_unix,
+            VERIFIER_CERTIFICATE_TTL_SECS,
+        )
+    }
+
+    pub fn renew_with_ttl(
+        &mut self,
+        founder: &Identity,
+        verifier_public_key: &[u8; 32],
+        at_unix: u64,
+        ttl_secs: u64,
     ) -> Result<VerifierCertificate, VerifierNetError> {
         if founder.public.public_key != self.founder_public_key {
             return Err(VerifierNetError::NotFounder);
         }
         self.validate()?;
-        if at_unix < self.installed_at_unix {
+        let existing = self
+            .certificate(verifier_public_key)
+            .cloned()
+            .ok_or(VerifierNetError::UnknownVerifier)?;
+        if existing.retired_at_unix.is_some() {
+            return Err(VerifierNetError::UnknownVerifier);
+        }
+        if at_unix < existing.issued_at() || at_unix < self.installed_at_unix {
             return Err(VerifierNetError::InvalidState);
         }
-        if let Some(existing) = self.certificate(verifier_public_key) {
-            if existing.is_active() {
-                return Err(VerifierNetError::AlreadyEnrolled);
-            }
-            if existing
-                .retired_at_unix
-                .is_some_and(|retired| at_unix < retired)
-            {
-                return Err(VerifierNetError::InvalidState);
-            }
-        } else if self.verifiers.len() >= MAX_VERIFIERS {
-            return Err(VerifierNetError::RegistryFull);
+        self.issue(
+            founder,
+            existing.verifier.clone(),
+            *verifier_public_key,
+            existing.enrolled_at_unix,
+            at_unix,
+            ttl_secs,
+        )
+    }
+
+    fn issue(
+        &mut self,
+        founder: &Identity,
+        verifier: AweId,
+        verifier_public_key: [u8; 32],
+        enrolled_at_unix: u64,
+        issued_at_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<VerifierCertificate, VerifierNetError> {
+        if ttl_secs == 0 || ttl_secs > MAX_VERIFIER_CERTIFICATE_TTL_SECS {
+            return Err(VerifierNetError::InvalidValidityWindow);
         }
+        let expires_at_unix = issued_at_unix
+            .checked_add(ttl_secs)
+            .ok_or(VerifierNetError::InvalidValidityWindow)?;
         let next_sequence = self
             .next_sequence
             .checked_add(1)
             .ok_or(VerifierNetError::SequenceExhausted)?;
         let mut certificate = VerifierCertificate {
-            verifier: verifier_awe_id.clone(),
-            public_key: *verifier_public_key,
-            enrolled_at_unix: at_unix,
+            verifier,
+            public_key: verifier_public_key,
+            enrolled_at_unix,
             retired_at_unix: None,
             sequence: self.next_sequence,
+            issued_at_unix,
+            expires_at_unix: Some(expires_at_unix),
             founder_signature: [0u8; 64],
         };
         certificate.founder_signature = founder.sign(&certificate.signing_bytes());
@@ -325,6 +532,52 @@ impl VerifierRegistry {
             .retain(|existing| existing.public_key != certificate.public_key);
         self.verifiers.push(certificate.clone());
         Ok(certificate)
+    }
+
+    fn enroll_parts(
+        &mut self,
+        founder: &Identity,
+        verifier_awe_id: &AweId,
+        verifier_public_key: &[u8; 32],
+        at_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<VerifierCertificate, VerifierNetError> {
+        if founder.public.public_key != self.founder_public_key {
+            return Err(VerifierNetError::NotFounder);
+        }
+        self.validate()?;
+        if at_unix < self.installed_at_unix {
+            return Err(VerifierNetError::InvalidState);
+        }
+        // An in-window certificate blocks re-enrollment; an expired
+        // or legacy no-expiry one is renewed in place (first
+        // enrollment preserved); a retired one re-enrolls fresh.
+        let mut enrolled_at_unix = at_unix;
+        if let Some(existing) = self.certificate(verifier_public_key) {
+            if existing.is_active_at(at_unix) {
+                return Err(VerifierNetError::AlreadyEnrolled);
+            }
+            if existing
+                .retired_at_unix
+                .is_some_and(|retired| at_unix < retired)
+                || at_unix < existing.issued_at()
+            {
+                return Err(VerifierNetError::InvalidState);
+            }
+            if existing.retired_at_unix.is_none() {
+                enrolled_at_unix = existing.enrolled_at_unix;
+            }
+        } else if self.verifiers.len() >= MAX_VERIFIERS {
+            return Err(VerifierNetError::RegistryFull);
+        }
+        self.issue(
+            founder,
+            verifier_awe_id.clone(),
+            *verifier_public_key,
+            enrolled_at_unix,
+            at_unix,
+            ttl_secs,
+        )
     }
 
     /// Retires a verifier: retired verifiers stop being accepted for new
@@ -491,6 +744,17 @@ impl VerifierNet {
         self.registry.retire(founder, verifier_public_key, at_unix)
     }
 
+    /// Founder renewal of an enrolled verifier's certificate (fresh
+    /// signed validity window; see [`VerifierRegistry::renew`]).
+    pub fn renew_verifier(
+        &mut self,
+        founder: &Identity,
+        verifier_public_key: &[u8; 32],
+        at_unix: u64,
+    ) -> Result<VerifierCertificate, VerifierNetError> {
+        self.registry.renew(founder, verifier_public_key, at_unix)
+    }
+
     /// Opens the attestation window for one contribution period. The
     /// period must be well formed and not longer than
     /// MAX_WINDOW_PERIOD_SECS, and the report deadline (period end plus
@@ -572,7 +836,10 @@ impl VerifierNet {
         if window.closed || now_unix > window.report_deadline_unix {
             return Err(VerifierNetError::WindowClosed);
         }
-        if !self.registry.is_active(&report.verifier_public_key) {
+        if !self
+            .registry
+            .is_active_at(&report.verifier_public_key, now_unix)
+        {
             return Err(VerifierNetError::UnknownVerifier);
         }
         if AweId::from_public_key(&report.verifier_public_key) == report.node {
@@ -955,6 +1222,8 @@ mod tests {
             enrolled_at_unix: 1,
             retired_at_unix: None,
             sequence: 1,
+            issued_at_unix: 0,
+            expires_at_unix: None,
             founder_signature: [0u8; 64],
         };
         certificate.founder_signature = imposter.sign(&certificate.signing_bytes());
@@ -1482,6 +1751,8 @@ mod tests {
             enrolled_at_unix: 1,
             retired_at_unix: None,
             sequence: 1,
+            issued_at_unix: 0,
+            expires_at_unix: None,
             founder_signature: [0u8; 64],
         };
         forged.founder_signature = imposter.sign(&forged.signing_bytes());
@@ -1617,6 +1888,8 @@ mod tests {
             enrolled_at_unix: 1,
             retired_at_unix: None,
             sequence: 1,
+            issued_at_unix: 0,
+            expires_at_unix: None,
             founder_signature: [0u8; 64],
         };
         certificate.founder_signature = imposter.sign(&certificate.signing_bytes());
@@ -1657,5 +1930,213 @@ mod tests {
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn certificate_expiry_window_fails_closed() {
+        let founder = identity("expiry-founder");
+        let verifier = identity("expiry-verifier");
+        let mut registry = VerifierRegistry::install(&founder, 0);
+        let certificate = registry
+            .enroll_public_with_ttl(
+                &founder,
+                &verifier.public.awe_id,
+                &verifier.public.public_key,
+                1_000,
+                100,
+            )
+            .unwrap();
+        assert_eq!(certificate.issued_at_unix, 1_000);
+        assert_eq!(certificate.expires_at_unix, Some(1_100));
+        // Valid through the expiry second, expired after, and not
+        // yet valid before issuance.
+        assert_eq!(certificate.status_at(999), CertificateStatus::NotYetValid);
+        assert_eq!(certificate.status_at(1_000), CertificateStatus::Active);
+        assert_eq!(certificate.status_at(1_100), CertificateStatus::Active);
+        assert_eq!(certificate.status_at(1_101), CertificateStatus::Expired);
+        assert!(registry.is_active_at(&verifier.public.public_key, 1_050));
+        assert!(!registry.is_active_at(&verifier.public.public_key, 1_101));
+        assert!(!registry.is_active_at(&verifier.public.public_key, 999));
+        assert_eq!(registry.active_verifiers_at(1_050), 1);
+        assert_eq!(registry.active_verifiers_at(1_101), 0);
+        // Default enrollment carries the default TTL.
+        let other = identity("expiry-other");
+        let default_cert = registry.enroll(&founder, &other, 2_000).unwrap();
+        assert_eq!(
+            default_cert.expires_at_unix,
+            Some(2_000 + VERIFIER_CERTIFICATE_TTL_SECS)
+        );
+        // TTL bounds are enforced.
+        let third = identity("expiry-third");
+        assert!(matches!(
+            registry.enroll_public_with_ttl(
+                &founder,
+                &third.public.awe_id,
+                &third.public.public_key,
+                2_000,
+                0
+            ),
+            Err(VerifierNetError::InvalidValidityWindow)
+        ));
+        assert!(matches!(
+            registry.enroll_public_with_ttl(
+                &founder,
+                &third.public.awe_id,
+                &third.public.public_key,
+                2_000,
+                MAX_VERIFIER_CERTIFICATE_TTL_SECS + 1
+            ),
+            Err(VerifierNetError::InvalidValidityWindow)
+        ));
+    }
+
+    #[test]
+    fn tampered_expiry_breaks_founder_signature() {
+        let founder = identity("tamper-expiry-founder");
+        let verifier = identity("tamper-expiry-verifier");
+        let mut registry = VerifierRegistry::install(&founder, 0);
+        let certificate = registry
+            .enroll_public_with_ttl(
+                &founder,
+                &verifier.public.awe_id,
+                &verifier.public.public_key,
+                1_000,
+                100,
+            )
+            .unwrap();
+        assert!(certificate.is_valid(&founder.public.public_key));
+        // Extending expiry: expiry is inside the signed payload.
+        let mut extended = certificate.clone();
+        extended.expires_at_unix = Some(9_999_999);
+        assert!(!extended.is_valid(&founder.public.public_key));
+        // Stripping expiry (legacy downgrade) also breaks it.
+        let mut stripped = certificate.clone();
+        stripped.expires_at_unix = None;
+        stripped.issued_at_unix = 0;
+        assert!(!stripped.is_valid(&founder.public.public_key));
+        // And a registry carrying the tampered certificate is
+        // invalid as a whole, fail-closed.
+        registry.verifiers[0].expires_at_unix = Some(9_999_999);
+        assert!(matches!(
+            registry.validate(),
+            Err(VerifierNetError::InvalidRegistry)
+        ));
+        assert!(!registry.is_active_at(&verifier.public.public_key, 1_050));
+    }
+
+    #[test]
+    fn legacy_no_expiry_certificate_is_fail_closed_until_renewed() {
+        let founder = identity("legacy-founder");
+        let verifier = identity("legacy-verifier");
+        let mut net = VerifierNet::new(&founder, 0);
+        // A pre-expiry certificate exactly as old builds persisted
+        // it: no issued/expires fields in the JSON at all.
+        let mut legacy = VerifierCertificate {
+            verifier: verifier.public.awe_id.clone(),
+            public_key: verifier.public.public_key,
+            enrolled_at_unix: 10,
+            retired_at_unix: None,
+            sequence: 1,
+            issued_at_unix: 0,
+            expires_at_unix: None,
+            founder_signature: [0u8; 64],
+        };
+        legacy.founder_signature = founder.sign(&legacy.signing_bytes());
+        let json = serde_json::to_string(&legacy).unwrap();
+        assert!(!json.contains("issued_at_unix"));
+        assert!(!json.contains("expires_at_unix"));
+        let restored: VerifierCertificate = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, legacy);
+        // The old founder signature still verifies (compat), but
+        // the certificate confers no authority.
+        assert!(restored.is_valid(&founder.public.public_key));
+        assert_eq!(restored.status_at(20), CertificateStatus::LegacyNoExpiry);
+        net.registry.verifiers.push(restored);
+        net.registry.next_sequence = 2;
+        assert!(net.registry.validate().is_ok());
+        assert!(!net.registry.is_active_at(&verifier.public.public_key, 20));
+        assert_eq!(net.registry.active_verifiers_at(20), 0);
+        // Founder renewal gives it a signed window, preserving
+        // first enrollment; a non-founder cannot renew.
+        let imposter = identity("legacy-imposter");
+        assert!(matches!(
+            net.renew_verifier(&imposter, &verifier.public.public_key, 30),
+            Err(VerifierNetError::NotFounder)
+        ));
+        let renewed = net
+            .renew_verifier(&founder, &verifier.public.public_key, 30)
+            .unwrap();
+        assert_eq!(renewed.enrolled_at_unix, 10);
+        assert_eq!(renewed.issued_at_unix, 30);
+        assert_eq!(
+            renewed.expires_at_unix,
+            Some(30 + VERIFIER_CERTIFICATE_TTL_SECS)
+        );
+        assert!(net.registry.is_active_at(&verifier.public.public_key, 30));
+    }
+
+    #[test]
+    fn expired_verifier_reports_rejected_until_renewed() {
+        let founder = identity("renew-report-founder");
+        let node = identity("renew-report-node");
+        let verifier = identity("renew-report-verifier");
+        let mut net = VerifierNet::new(&founder, 0);
+        net.registry
+            .enroll_public_with_ttl(
+                &founder,
+                &verifier.public.awe_id,
+                &verifier.public.public_key,
+                100,
+                50,
+            )
+            .unwrap();
+        net.open_window(&node.public.awe_id, 0, 3_600, 3_600)
+            .unwrap();
+        let report = SignedUsageReport::new(
+            &verifier,
+            node.public.awe_id.clone(),
+            0,
+            3_600,
+            period_usage(),
+        );
+        // Certificate expired at 150; report at 200 is refused.
+        assert!(matches!(
+            net.submit_report(report.clone(), 200),
+            Err(VerifierNetError::UnknownVerifier)
+        ));
+        // Renewal (founder) restores authority; enrolled preserved.
+        let renewed = net
+            .renew_verifier(&founder, &verifier.public.public_key, 200)
+            .unwrap();
+        assert_eq!(renewed.enrolled_at_unix, 100);
+        net.submit_report(report, 200).unwrap();
+        // Renewing a retired or unknown verifier is refused.
+        net.retire_verifier(&founder, &verifier.public.public_key, 300)
+            .unwrap();
+        assert!(matches!(
+            net.renew_verifier(&founder, &verifier.public.public_key, 400),
+            Err(VerifierNetError::UnknownVerifier)
+        ));
+        let stranger = identity("renew-stranger");
+        assert!(matches!(
+            net.renew_verifier(&founder, &stranger.public.public_key, 400),
+            Err(VerifierNetError::UnknownVerifier)
+        ));
+        // Re-enrolling an expired (not retired) verifier renews in
+        // place instead of AlreadyEnrolled.
+        let second = identity("renew-second");
+        net.registry
+            .enroll_public_with_ttl(
+                &founder,
+                &second.public.awe_id,
+                &second.public.public_key,
+                100,
+                50,
+            )
+            .unwrap();
+        let reenrolled = net.enroll_verifier(&founder, &second, 500).unwrap();
+        assert_eq!(reenrolled.enrolled_at_unix, 100);
+        assert_eq!(reenrolled.issued_at_unix, 500);
+        assert!(reenrolled.is_active_at(500));
     }
 }
