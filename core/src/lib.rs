@@ -1,3 +1,5 @@
+//! Shared protocol, cryptographic, and state-machine primitives for AWENET.
+
 pub mod serde_bytes_64 {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S>(value: &[u8; 64], serializer: S) -> Result<S::Ok, S::Error>
