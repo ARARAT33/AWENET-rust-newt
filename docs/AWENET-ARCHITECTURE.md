@@ -146,3 +146,29 @@ This is a partial integration, not a completed storage data plane:
 `LocalNodeStore::put` uses the atomic object-write helper (temporary file, file sync and rename). Parent-directory sync is best-effort, and the `durable` bit remains a remote peer attestation, not independent proof of long-term storage. Read-back, restart, source-loss and repair tests are still required.
 
 The latest CI for a80b923 did not run the Rust test suite: formatting failed first on both Linux and Windows. The cross-platform packaging workflow did pass all six target jobs; this is build evidence, not remote-storage or clean-device acceptance. See the 2026-12-16 development log and readiness gates for exact run links.
+
+
+## Current main audit — 2026-12-17 (source head `fccd357`)
+
+The four-part UI-100 sync adds source for direct/prekey one-to-one E2E, group sender-key E2E, NAT hole-punch attempts, account aggregation, contribution receipts and testnet wallet transfers. It also adds a three-process source-loss storage recovery test and changes economy/ledger snapshots to `core::storage::atomic_write`. These are source-presence statements only: current main has no CI workflows and none of the new Rust tests has been executed in this run.
+
+Messenger security and delivery contract:
+- The sender reports `sent` after transport send; current E2E envelopes do not receive a recipient ACK. The earlier `awe.messenger.ack.v1` correlation path is not present in current `main.rs`.
+- The identity-sealed `open_message` path verifies AEAD and sender signature but has no persistent replay state. The Node receiver deduplicates only by outer ID in its in-memory log; it does not bind the outer ID to the ciphertext hash.
+- The prekey path removes a one-time secret before ciphertext authentication, and the dispatcher persists the mutated state even when opening fails. This permits prekey exhaustion by invalid messages. `MessengerE2e::save` logs persistence errors but returns no `Result`, so the caller cannot require durable key consumption.
+- `messenger-e2e.json` serializes prekey and group-chain secrets as JSON. Atomic replacement protects file integrity against partial writes, but this module does not encrypt those secrets at rest.
+
+Storage and economy:
+- The three-process `three_node_remote_only_storage_recovery` test is now present: it removes the source node's local shard objects, restarts it, and attempts reconstruction from remote shards. Until this test runs successfully on current main, remote-only durability remains unverified.
+- `save_economy` and `save_ledger` now use the core atomic-write helper. Failure-injection and restart recovery still need execution.
+
+Platform lifecycle:
+- Tauri currently spawns the node sidecar without retaining its child handle.
+- Android declares external native lifecycle methods, but the current repository tree has no matching Rust JNI exports.
+- Windows/Linux platform modules currently generate service commands/unit templates; clean install/start/stop/upgrade/uninstall remain unverified.
+
+Repository/CI:
+- `.github/workflows` is absent on current main. Seven workflow files present at `a80b923` were removed in the merge recorded by `fb3d061`. The historical Actions runs therefore do not validate `fccd357`.
+- `apps/awe-node/src/main.rs` is approximately 880 KB and 18,583 lines; further feature work should extract route/domain modules instead of increasing this file.
+
+Do not label any of these source additions compiled, integration-tested, independent-device-tested or release-verified until repeatable evidence is attached to the exact main commit.

@@ -1,6 +1,18 @@
-# AWEP2P Daily Engineering Status — updated 2026-12-16
+# AWEP2P Daily Engineering Status — updated 2026-12-17
 
-## Latest main state
+## Latest main state — 2026-12-17
+
+- Current source HEAD at audit: `fccd3575a9c19c2f4b9df334ebce21f2d9efc535`, default branch `main`.
+- Four source-sync commits landed on main during this run: `774eab3`, `141bd61`, `fe7fc5e`, `fccd357`. They add E2E Messenger/group crypto, identity/account aggregation, NAT traversal, contribution/transfer logic, UI and tests. These were observed, not authored in this run.
+- Storage source now includes a three-process source-loss recovery test; economy and ledger snapshots now use `core::storage::atomic_write`.
+- Current Messenger E2E source lacks recipient ACK correlation; identity-sealed messages have no persistent replay guard; invalid prekey ciphertext can consume one-time prekeys before authentication; prekey/group secrets are serialized to local JSON without an at-rest encryption layer.
+- The seven historical workflow files under `.github/workflows` were removed in the merge recorded by `fb3d061`. Current main has no workflow files and no current commit statuses. Historical runs on `a80b923` are not evidence for `fccd357`.
+- No Rust tests/builds were run in this environment: `cargo` and `rustc` are absent and GitHub DNS resolution failed. No pass is claimed. Source-present tests are not counted as executed evidence.
+- Platform lifecycle remains incomplete: Tauri drops the spawned node child handle; Android native lifecycle declarations have no matching Rust JNI exports in the current tree; Windows/Linux modules only generate service templates.
+
+## Historical main state — 2026-12-16 (superseded by 2026-12-17 audit)
+
+## Historical main state — 2026-12-16 (superseded by 2026-12-17 audit)
 
 - Main HEAD at source-audit start: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`; Run 58 documentation updates were committed as `40e4dbf` and `a4b879d`.
 - Latest Rust source head: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`.

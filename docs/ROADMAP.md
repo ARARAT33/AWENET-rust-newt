@@ -7,24 +7,25 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Done — maintained in CI |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | In progress — stream-200 dispatch is CI-validated. Commit a80b923 partially wires the bounded CSPRNG/peer-bound ACK tracker into upload/download-request/repair, but the current head failed rustfmt so workspace tests were skipped. Remote transfer responses still never populate PendingShards; ACK operation guards and bounded pending maps are missing; /api/storage/push still uses deterministic IDs; manifests still record planned placements and ignore write errors; API status can report stored with only ACK warnings. Remote-only recovery is unproven |
+| 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Source-present; historical CI validated only older commits. Current main has no active GitHub Actions workflows, so ongoing CI maintenance is not established. |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | Source-present, not verified on current main — bounded peer-bound response correlation, atomic manifest handling and a three-process source-loss recovery test now exist. The test has not run on fccd357; remote durability/recovery is not complete until executed. |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
-| 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | In progress — UI flows exist, but `/api/messenger/send` still sends plaintext message JSON inside node-to-node transport encryption; core `MessageEnvelope` E2E encryption and recipient durable ACK are not wired into that route; independent-device calls remain unverified |
+| 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | Source-present, not verified — direct/prekey DM E2E and group sender-key E2E are wired into the Node/UI. Remaining: E2E recipient ACK, persistent replay protection, encrypted-at-rest key state and independent-device media tests. |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
-| 6. ONECOIN economy | Ledger, wallet transfers, exchange, contribution tiers | In progress — consensus runtime shipped, multi-node validation pending |
-| 7. Platform reach | Linux daemon, Windows service, Android, AWEOS | Partial — Tauri drops the sidecar child handle; Android JNI declarations have no Rust exports; Windows/Linux code generates service templates but does not manage lifecycle; AWEOS remains a Node wrapper |
-| 8. Release acceptance | Clean-machine release tests, independent-node evidence, published binaries | Open — tracked in REAL-NETWORK-TEST.md |
+| 6. ONECOIN economy | Ledger, wallet transfers, exchange, contribution tiers | Testnet source present — contribution receipts, verifier co-sign and peer-delivered testnet transfers plus two-process tests exist. No spendable/redeemable balance, real payment, independent consensus finality or current-main test execution is proven. |
+| 7. Platform reach | Linux daemon, Windows service, Android, AWEOS | Partial — Tauri discards the sidecar child handle; Android declares native lifecycle methods without matching Rust JNI exports in the current tree; Windows/Linux modules generate service templates rather than managing full lifecycle; AWEOS remains a wrapper. |
+| 8. Release acceptance | Clean-machine release tests, independent-node evidence, published binaries | Open — current main has no .github/workflows, no current CI status, no signed release and no clean-device acceptance. |
 
 ## Next up
 
-- Fix the exact rustfmt diff on a80b923, then complete tracker semantics: add Download/Repair transfer correlation, reject ACKs for non-Upload/Repair operations, bound pending ACK/transfer maps, and remove the remaining deterministic /api/storage/push request ID
-- Correct the upload contract: count only distinct peer-bound durable ACKs, persist only confirmed placements via save_manifest, fail closed on manifest errors, and never return stored when required ACKs are unknown
-- Add a three-node acceptance test that stops the source before remote-only reconstruction; then update the desktop wording/tests to reflect the explicit confirmed/unknown counts
-- Wire measured peer RTT/jitter/loss into the Node transport, /api/status, and bilingual Network UI; distinguish discovered peers, active connections and transport ACKs
-- Federation UX tour with two live nodes and recorded evidence
-- ONECOIN consensus run on three independent nodes with published transcripts
-- Release binaries for Linux, macOS and Windows with clean-machine verification
+1. Restore a reviewed, least-privilege CI workflow set on main: format, workspace check/test, product smoke, Clippy, security audit, frontend contracts and platform package builds. Pin third-party actions and verify the exact main SHA.
+2. Fix Messenger prekey consumption: authenticate/decrypt before consuming a one-time key; make persistence return an error and fail closed if the consumed-key state cannot be durably committed; encrypt prekey/group secrets at rest.
+3. Add persistent replay protection for identity-sealed messages, verify that the outer message ID is exactly bound to the ciphertext, and cap ID/metadata sizes.
+4. Restore authenticated recipient ACKs for the E2E direct/prekey envelope kinds. Register correlation before transport send and report sender-side `delivered` only after recipient decrypt plus durable acceptance ACK.
+5. Execute `cargo fmt --all -- --check`, workspace check/test, `product_smoke`, Clippy, security audit and all new two-/three-process tests on current main.
+6. Run independent-device Messenger and Calls tests; validate Android JNI exports and Tauri/Windows/Linux service start-stop-restart lifecycle.
+7. Extract `apps/awe-node/src/main.rs` route handlers and domain services into modules without changing API contracts.
+8. Keep contribution/wallet figures labelled testnet; no real payment, spendability or 33ID conformance grade is claimed.
 
 ## Shipped 2026-10-29 — observability & automation layer
 

@@ -94,3 +94,21 @@ A checked box requires a linked test, CI run, or reproducible operator procedure
 - Security Audit [#49729091114](https://github.com/ARARAT33/AWENET/actions/runs/49729091114) failed on `curve25519-dalek 4.1.3` / RUSTSEC-2026-0620 and because `cargo test --locked --workspace` found the committed lockfile stale. CI uploaded candidate artifact [16968080777](https://github.com/ARARAT33/AWENET/actions/runs/49729091114/artifacts/16968080777); it has not been reviewed or committed.
 - Source inspection shows both workspace crypto dependencies `ed25519-dalek 2.x` and `x25519-dalek 2.x` resolve to `curve25519-dalek 4.1.3`. The advisory's patched line is 5.1.0+, so dependency/API compatibility must be reviewed rather than attempting a lockfile-only change.
 - Remote-only three-node storage recovery remains unproven. The current three-process smoke performs upload/download through node 1 before restarting node 1.
+
+
+## Current main audit delta — 2026-12-17
+
+The following source is now present, but none of these checks is marked complete until it runs successfully on the exact current main commit:
+
+- [ ] Execute `three_node_remote_only_storage_recovery` on current main; it now exists in source and covers source stop, local-shard removal, restart and remote-only reconstruction.
+- [ ] Run the two-process wallet-transfer, transfer-delivery and verifier co-sign integration tests on current main.
+- [ ] Run direct/prekey Messenger E2E tests on independent processes/devices and prove sender-side delivery ACK semantics. Current E2E routes return `sent` after transport send; the previous `awe.messenger.ack.v1` path is absent.
+- [ ] Add persistent replay protection to identity-sealed messages and verify the outer message ID against the ciphertext hash.
+- [ ] Prevent invalid prekey ciphertext from consuming one-time prekeys; require durable persistence of consumed-key state before acceptance/ACK.
+- [ ] Encrypt persisted prekey and group-chain secrets at rest; make persistence failures observable to the caller.
+- [ ] Restore current-main GitHub Actions workflows. The current `.github` tree has no `.github/workflows`; historical workflow runs for a80b923 do not validate fccd357.
+- [ ] Verify Tauri sidecar stop/restart, Android JNI native methods, and Windows/Linux service lifecycle on clean supported machines.
+- [ ] Run current-main frontend syntax and UI contract tests. Static source-string assertions are not browser interaction or independent-device evidence.
+- [ ] Keep all ONECOIN/contribution balances labelled testnet and non-spendable; no real-money settlement is implemented or claimed.
+
+Evidence classification for fccd357: storage recovery, E2E Messenger, group E2E, testnet transfer/co-sign and NAT traversal are source-present. Current-main compile, unit, integration, multi-node execution, independent-device and release verification are not established.

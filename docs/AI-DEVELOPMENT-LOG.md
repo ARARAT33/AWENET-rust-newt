@@ -302,3 +302,31 @@ No Rust source change was made in this run. The execution container has Git and 
 ## 2026-12-16 — Run 58
 
 Main-only source audit of commit [a80b923](https://github.com/ARARAT33/AWENET/commit/a80b92365d4dd62875f27a7f9bbbb42b738cd17c). The pending-storage tracker is now partially wired into upload/download-request/repair and peer-bound upload/repair ACK validation, but remote transfer responses still never populate `PendingShards`; ACK operation guards, bounded pending maps, push-route CSPRNG IDs, verified-placement manifests and truthful upload status remain open. Workspace CI and Format Check failed at rustfmt, so Rust tests/build/product-smoke/Clippy were skipped. Six cross-platform package builds and the architecture/frontend jobs passed. Security Audit remains failed on RUSTSEC-2026-0620 and stale Cargo.lock. Additional finding: economy/ledger snapshots still use direct `fs::write`. Full evidence and next acceptance criteria: [AI-DEVELOPMENT-LOG-2026-12-16.md](AI-DEVELOPMENT-LOG-2026-12-16.md).
+
+
+## 2026-12-17 — Run 60: audit of the four-part UI-100 main sync
+
+The current source head at audit time was [fccd357](https://github.com/ARARAT33/AWENET/commit/fccd3575a9c19c2f4b9df334ebce21f2d9efc535). Four commits had landed directly on main during this run: [774eab3](https://github.com/ARARAT33/AWENET/commit/774eab3ea446f0ed8511799695f91837893cc6d2), [141bd61](https://github.com/ARARAT33/AWENET/commit/141bd61ce8d86ea93184e71ae1c09692612c9b20), [fe7fc5e](https://github.com/ARARAT33/AWENET/commit/fe7fc5e1e1a785ed0753980a5d939d29beaabe6c), and [fccd357](https://github.com/ARARAT33/AWENET/commit/fccd3575a9c19c2f4b9df334ebce21f2d9efc535). They added substantial identity, messenger, NAT, account aggregation, contribution, wallet-transfer, UI and test source. These commits were observed, not authored in this run.
+
+Important source findings:
+- The earlier storage gaps have materially advanced: the three-process `three_node_remote_only_storage_recovery` test now exists in `apps/awe-node/tests/product_smoke.rs`. It uploads to two peers, kills the source, removes local shard objects, restarts the source and attempts remote-only reconstruction. This is test source, not a passed test.
+- `economy_api.rs` now routes `save_economy` and `save_ledger` through `core::storage::atomic_write`; the previous direct-write finding is superseded. Crash/failure-injection and restart behavior remain unverified.
+- Direct and prekey one-to-one E2E message paths and group sender-key E2E are now present in the Node runtime. The sender returns `sent` after transport send; the receiver records local `delivered` after successful decryption. The prior `awe.messenger.ack.v1` path is absent from current `main.rs`, so no recipient ACK reaches the sender for the E2E message kinds.
+- Identity-sealed direct messages have no persistent replay guard in `open_message`; the receive path deduplicates only by the outer message ID in the in-memory log and does not recompute that ID from the ciphertext. Replaying valid ciphertext under a different outer ID can be accepted again.
+- `open_message_prekey` removes a one-time prekey before AEAD/signature verification. The receive path saves the mutated state even when opening fails. A peer that knows a published prekey ID can therefore burn one-time prekeys with invalid ciphertext. In addition, `MessengerE2e::save` returns no result and only logs atomic-write failures, so the receive path cannot enforce durable consumption before treating a message as delivered. Prekey and group-chain secrets are serialized into local JSON; this module does not encrypt them at rest.
+- The root Cargo manifest and lockfile now use the Dalek 3 / Curve25519 5.1 dependency line, which addresses the previous source-level advisory version issue, but the current dependency migration has not been compiled or audited.
+- The four-part sync makes `apps/awe-node/src/main.rs` approximately 880 KB / 18,583 lines. Route extraction is now a maintainability and review priority; do not continue adding unrelated product routes to this file.
+- The Tauri desktop shell spawns the node sidecar and discards its child handle. Android declares native lifecycle methods but no corresponding Rust JNI exports are present in the current tree. Windows/Linux service modules generate templates/commands rather than managing the full service lifecycle.
+
+CI and execution:
+- Current `.github/workflows` is absent. The seven workflow files present at `a80b923` were removed by the changes merged in [fb3d061](https://github.com/ARARAT33/AWENET/commit/fb3d061623046a8c2cd5ccb5aba6f6e90c3339b3) (historical PR #165). The current tree contains only issue templates under `.github`.
+- The latest historical Actions runs are still for `a80b923` on 2026-12-16; `fccd357` has no commit statuses. No current-main formatting, build, test, product-smoke, Clippy, security-audit, frontend or platform result exists.
+- This execution container has Node 22 but no `cargo` or `rustc`; `git ls-remote` also failed because GitHub DNS could not be resolved. No Rust or UI test was run here. No test pass is claimed.
+
+Readiness classification for the current main:
+- Source-present: three-process storage recovery test; two-process testnet transfer/co-sign tests; direct/prekey E2E and group sender-key E2E; atomic economy/ledger persistence; NAT hole-punch attempt with fallback.
+- Compiled / unit-tested / integration-tested / multi-node-tested on current main: not established by available evidence.
+- Independent-device-tested: not established.
+- Release-verified: not established. Testnet accounting remains explicitly non-paid and non-spendable; no 33ID conformance score is claimed.
+
+Next priorities: restore a reviewed, least-privilege CI workflow set on main; fix prekey consumption ordering and make key-state persistence failures observable/fail-closed; encrypt E2E key state at rest; add persistent replay protection and strict message-ID/ciphertext binding; restore recipient ACKs for E2E message kinds (register before send, ACK only after recipient decrypt and durable acceptance); then execute the three-node storage recovery, two-node Messenger and wallet/receipt tests, Clippy, security audit and cross-platform lifecycle checks. Keep all testnet balances clearly labelled and do not claim real-money settlement.

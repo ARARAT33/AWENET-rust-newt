@@ -1,7 +1,7 @@
 {
   "$schema": "https://33id.awe/schemas/project-manifest.schema.json",
-  "auditedAt": "2026-12-16",
-  "auditedCommit": "d641be6fdf7c8b3c96cd5fa770f1767f4e94b710",
+  "auditedAt": "2026-12-17",
+  "auditedCommit": "fccd3575a9c19c2f4b9df334ebce21f2d9efc535",
   "capabilities": [
     "implemented: Rust workspace (core + apps/awe-node), version 0.1.0, edition 2021",
     "implemented: cryptographic node identity and authenticated transport primitives (core/src/identity.rs, core/src/crypto.rs)",
@@ -11,13 +11,13 @@
     "implemented: bounded dispatcher response-correlation maps for pending ACKs (4096) and pending shards (256), first-response-wins, no eviction of waiting entries",
     "simulated: deterministic discrete-tick network simulator (core/src/simulator.rs) - simulation only, not a real decentralized network and not evidence of multi-node behavior",
     "planned: 33ID identity interface, device approval, and integration-manifest conformance beyond this file",
-    "planned: NAT traversal, stable public API/SDK, resource-sharing task scheduling with safe execution",
-    "missing: remote-only three-node shard reconstruction after source loss (not demonstrated)",
-    "missing: messenger recipient end-to-end encryption wired into the runtime (core primitive only; user content is plaintext inside hop-encrypted transport)",
+    "source-present (unverified): NAT hole-punch attempt is integrated in the transport connect path with fallback; no WAN/NAT traversal test has been executed.",
+    "source-present (unverified): three_node_remote_only_storage_recovery in apps/awe-node/tests/product_smoke.rs exercises three independent processes, source stop, local-shard removal, restart and remote-only retrieval; it has not run on current main.",
+    "source-present (unverified): direct identity-sealed/prekey E2E DMs and group sender-key E2E are wired into the Node runtime; remaining: recipient ACK for E2E envelope kinds, persistent replay protection, encrypted-at-rest key state, and durable/fail-closed prekey consumption.",
     "implemented: confirmed_remote/unconfirmed_remote placement accounting in /api/storage/put; status stored only with zero unconfirmed placements, manifest records placements_confirmed vs placements_planned and surfaces manifest-write failure (uncompiled locally, CI must verify)",
     "missing: read-back/restart/source-loss proof that confirmed placements survive; durable ACK is peer attestation only",
     "implemented: CSPRNG tracker-issued request ID for /api/storage/push, fail-closed 503 when the tracker refuses (uncompiled locally, CI must verify)",
-    "missing: atomic crash-safe persistence for economy snapshots and ONECOIN ledger",
+    "source-present (unverified): save_economy and save_ledger use core::storage::atomic_write; restart and failure-injection validation have not run on current main.",
     "missing: 33ID conformance assessment - no score or grade is claimed",
     "implemented: CSPRNG group/channel/message IDs (core/src/random_id.rs; replaces predictable timestamp-derived IDs, uncompiled locally)",
     "implemented: fail-closed user-controlled resource-sharing limits, disabled by default (core/src/resource_limits.rs)",
@@ -29,7 +29,15 @@
     "implemented: strict storage-frame validation before routing - demux requires verify() (version, shard bounds, payload hash, 1..=4MiB payload, capped request max_bytes), deny_unknown_fields on storage frames, inbound transfers obey local allows_shard policy (core/src/data_plane.rs, apps/awe-node/src/main.rs; uncompiled locally)",
     "implemented: secret-file packages derive payload key with Argon2id (kdf=argon2id-v1; legacy single-SHA-256 packages remain readable, unknown KDF fails closed); empty vault/secret-file passwords refused on creation (core/src/storage.rs, core/src/identity.rs; uncompiled locally)",
     "implemented: discovery announcements must bind node_id to the signing key's AWE-ID; full peer directory reclaims expired entries and rejects newcomers instead of evicting live peers (core/src/discovery.rs; uncompiled locally)",
-    "implemented: stream-100 peer-growable state bounded (messenger log/messages/members 4096, groups/channels 512, drop-newcomer), max_message_bytes policy enforced, messenger/call recipient must be this node, group upserts require local membership, group/channel messages deduplicated by id (apps/awe-node/src/main.rs; uncompiled locally)"
+    "implemented: stream-100 peer-growable state bounded (messenger log/messages/members 4096, groups/channels 512, drop-newcomer), max_message_bytes policy enforced, messenger/call recipient must be this node, group upserts require local membership, group/channel messages deduplicated by id (apps/awe-node/src/main.rs; uncompiled locally)",
+    "source-present (unverified): two-process testnet wallet-transfer, transfer-delivery and verifier co-sign integration tests exist; testnet atoms are not paid, spendable, redeemable or convertible.",
+    "security gap: open_message_prekey removes a one-time prekey before AEAD/signature verification; invalid ciphertext can consume prekeys. MessengerE2e::save logs persistence errors but returns no Result, so durable consumption is not enforced by the caller.",
+    "security gap: messenger-e2e.json serializes prekey and group-chain secrets as JSON; this module does not encrypt secret state at rest.",
+    "security gap: identity-sealed direct messages have no persistent replay guard; the receiver deduplicates by outer ID in an in-memory log and does not verify the ID against the ciphertext hash.",
+    "missing: authenticated recipient ACK for the current awe.messenger.e2e.v1 and awe.messenger.e2e.prekey.v1 message kinds; current sender response remains sent after transport send.",
+    "missing: current-main GitHub Actions workflows; .github/workflows is absent. Historical workflow runs for a80b923 do not validate fccd357.",
+    "missing: clean-device platform lifecycle verification; Tauri discards its sidecar child handle, Android native lifecycle methods have no matching Rust JNI exports in the current tree, and Windows/Linux service modules generate templates only.",
+    "source-present (unverified): root Cargo.toml/Cargo.lock use ed25519-dalek 3, x25519-dalek 3 and curve25519-dalek 5.1.0; current-main build and cargo-audit have not run."
   ],
   "conformance": {
     "evidence": [
