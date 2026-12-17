@@ -12,8 +12,6 @@
 
 ## Historical main state — 2026-12-16 (superseded by 2026-12-17 audit)
 
-## Historical main state — 2026-12-16 (superseded by 2026-12-17 audit)
-
 - Main HEAD at source-audit start: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`; Run 58 documentation updates were committed as `40e4dbf` and `a4b879d`.
 - Latest Rust source head: `a80b92365d4dd62875f27a7f9bbbb42b738cd17c`.
 - Default branch remains `main`; no non-main branch was used, created, updated or deleted. No PR was created.
