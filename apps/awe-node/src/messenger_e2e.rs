@@ -325,29 +325,21 @@ mod tests {
             "gid-x".into(),
             GroupSenderState::new(group_key_id("gid-x"), *alice.public.awe_id.as_bytes(), 2),
         );
-        let bob_sender = GroupSenderState::new(
-            group_key_id("gid-x"),
-            *bob.public.awe_id.as_bytes(),
-            1,
-        );
+        let bob_sender =
+            GroupSenderState::new(group_key_id("gid-x"), *bob.public.awe_id.as_bytes(), 1);
         let receiver =
             GroupReceiverState::from_distribution(&bob_sender.distribution(&bob)).unwrap();
         state
             .group_receivers
             .insert(receiver_key("gid-x", "bob"), receiver);
-        let other_sender = GroupSenderState::new(
-            group_key_id("gid-other"),
-            *bob.public.awe_id.as_bytes(),
-            1,
-        );
+        let other_sender =
+            GroupSenderState::new(group_key_id("gid-other"), *bob.public.awe_id.as_bytes(), 1);
         let other =
             GroupReceiverState::from_distribution(&other_sender.distribution(&bob)).unwrap();
         state
             .group_receivers
             .insert(receiver_key("gid-other", "bob"), other);
-        state
-            .distributed
-            .insert("gid-x".into(), vec!["bob".into()]);
+        state.distributed.insert("gid-x".into(), vec!["bob".into()]);
         let status = state.group_status_json("gid-x");
         assert_eq!(status["own_epoch"], 2);
         assert_eq!(status["known_sender_keys"], 1);

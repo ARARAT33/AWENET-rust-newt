@@ -3,9 +3,7 @@ use crate::{
     defense::{DefenseDecision, PeerDefense},
     identity::Identity,
     limits::{IpAdmission, PeerAdmission},
-    nat_traversal::{
-        attempt_transport_hole_punch, TransportPunchConfig, TransportPunchReport,
-    },
+    nat_traversal::{attempt_transport_hole_punch, TransportPunchConfig, TransportPunchReport},
     replay::ReplayGuard,
 };
 use chacha20poly1305::{

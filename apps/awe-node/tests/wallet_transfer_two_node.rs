@@ -124,8 +124,7 @@ fn wait_healthy(node: &NodeGuard, label: &str) {
                 .as_bytes(),
             );
             let mut body = String::new();
-            if stream.read_to_string(&mut body).is_ok() && body.contains(r#""status":"healthy""#)
-            {
+            if stream.read_to_string(&mut body).is_ok() && body.contains(r#""status":"healthy""#) {
                 return;
             }
         }

@@ -156,7 +156,10 @@ pub fn load_or_create(path: &Path) -> Result<NetworkPolicy, String> {
             || is_historical(&historical_default(&[transfer_delivery]))
             || is_historical(&legacy_shared_200_default(&[]))
             || is_historical(&legacy_shared_200_default(&[network_control]))
-            || is_historical(&legacy_shared_200_default(&[network_control, user_registry]))
+            || is_historical(&legacy_shared_200_default(&[
+                network_control,
+                user_registry,
+            ]))
             || is_historical(&legacy_shared_200_default(&[
                 network_control,
                 user_registry,
@@ -296,9 +299,9 @@ mod tests {
         // before transfer delivery stream 209 existed) also migrates.
         let before_209_path = root.join("before-209-policy.json");
         let mut before_209 = NetworkPolicy::default();
-        before_209.allowed_streams.retain(|stream| {
-            *stream != crate::transfer_delivery::TRANSFER_DELIVERY_STREAM
-        });
+        before_209
+            .allowed_streams
+            .retain(|stream| *stream != crate::transfer_delivery::TRANSFER_DELIVERY_STREAM);
         save(&before_209, &before_209_path).unwrap();
         let migrated_209 = load_or_create(&before_209_path).unwrap();
         assert!(migrated_209.allows_stream(crate::transfer_delivery::TRANSFER_DELIVERY_STREAM));
@@ -323,8 +326,9 @@ mod tests {
         save(&shared_200, &shared_200_path).unwrap();
         let migrated_208 = load_or_create(&shared_200_path).unwrap();
         assert_eq!(migrated_208, NetworkPolicy::default());
-        assert!(migrated_208
-            .allows_stream(crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM));
+        assert!(
+            migrated_208.allows_stream(crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM)
+        );
         // A custom policy that merely resembles it (different
         // limits) is preserved untouched, duplicate and all.
         let custom_shared_path = root.join("custom-shared-200-policy.json");

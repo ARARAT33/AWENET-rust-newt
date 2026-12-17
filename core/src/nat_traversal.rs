@@ -50,7 +50,9 @@ impl std::fmt::Display for StunError {
             Self::BadMagicCookie => write!(f, "stun magic cookie mismatch"),
             Self::BadLength => write!(f, "stun length field invalid"),
             Self::TransactionMismatch => write!(f, "stun transaction id mismatch"),
-            Self::NotBindingSuccess(t) => write!(f, "not a binding success response (type {t:#06x})"),
+            Self::NotBindingSuccess(t) => {
+                write!(f, "not a binding success response (type {t:#06x})")
+            }
             Self::MissingMappedAddress => write!(f, "no mapped-address attribute"),
             Self::MalformedAttribute => write!(f, "malformed stun attribute"),
             Self::UnsupportedFamily(fam) => write!(f, "unsupported address family {fam}"),
@@ -250,11 +252,7 @@ impl NatKind {
 
 /// Classify from observations made from the *same* local socket.
 /// `second` must come from a different STUN server than `first`.
-pub fn classify_nat(
-    local: SocketAddr,
-    first: SocketAddr,
-    second: Option<SocketAddr>,
-) -> NatKind {
+pub fn classify_nat(local: SocketAddr, first: SocketAddr, second: Option<SocketAddr>) -> NatKind {
     if first == local && second.map_or(true, |s| s == local) {
         return NatKind::NoNat;
     }
@@ -340,9 +338,10 @@ impl NatTraversal {
 
     pub fn begin_discovery(&mut self, stun_server: &str) -> Result<(), String> {
         match self.state {
-            PunchState::Discovering | PunchState::Punching { .. } => {
-                Err(format!("cannot start discovery while {}", self.state.as_str()))
-            }
+            PunchState::Discovering | PunchState::Punching { .. } => Err(format!(
+                "cannot start discovery while {}",
+                self.state.as_str()
+            )),
             _ => {
                 self.state = PunchState::Discovering;
                 self.stun_server = Some(stun_server.to_string());
@@ -572,8 +571,8 @@ pub fn attempt_hole_punch_on(
                 }
             }
             Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::TimedOut => {}
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+            }
             Err(e) => return Err(e),
         }
         if Instant::now() >= deadline {
@@ -582,11 +581,7 @@ pub fn attempt_hole_punch_on(
     }
 }
 
-pub fn attempt_hole_punch(
-    peer: SocketAddr,
-    nonce: &str,
-    timeout: Duration,
-) -> io::Result<bool> {
+pub fn attempt_hole_punch(peer: SocketAddr, nonce: &str, timeout: Duration) -> io::Result<bool> {
     let bind: SocketAddr = if peer.is_ipv6() {
         "[::]:0".parse().unwrap()
     } else {
@@ -655,7 +650,10 @@ pub struct TransportPunchReport {
 
 impl Default for TransportPunchReport {
     fn default() -> Self {
-        Self::not_attempted(None, "no transport connection attempted yet in this process")
+        Self::not_attempted(
+            None,
+            "no transport connection attempted yet in this process",
+        )
     }
 }
 
@@ -741,17 +739,14 @@ pub fn attempt_transport_hole_punch(
             Ok(reflexive) => {
                 report.reflexive_address = Some(reflexive.to_string());
                 let second = match config.second_stun_server {
-                    Some(second_server) => {
-                        match stun_query_on(&socket, second_server, timeout) {
-                            Ok(second_reflexive) => Some(second_reflexive),
-                            Err(e) => {
-                                report.discovery_error = Some(format!(
-                                    "second STUN query to {second_server} failed: {e}"
-                                ));
-                                None
-                            }
+                    Some(second_server) => match stun_query_on(&socket, second_server, timeout) {
+                        Ok(second_reflexive) => Some(second_reflexive),
+                        Err(e) => {
+                            report.discovery_error =
+                                Some(format!("second STUN query to {second_server} failed: {e}"));
+                            None
                         }
-                    }
+                    },
                     None => None,
                 };
                 if let Ok(local) = socket.local_addr() {
@@ -762,8 +757,7 @@ pub fn attempt_transport_hole_punch(
                 // Discovery failure is recorded, not hidden; the punch
                 // to the known peer address is still attempted unless
                 // the environment blocks UDP outright.
-                report.discovery_error =
-                    Some(format!("STUN discovery via {server} failed: {e}"));
+                report.discovery_error = Some(format!("STUN discovery via {server} failed: {e}"));
                 if is_environment_block(&e) {
                     report.status = "blocked_by_environment".to_string();
                     report.last_error = Some(format!(
@@ -774,9 +768,7 @@ pub fn attempt_transport_hole_punch(
             }
         }
     }
-    let max_attempts = config
-        .max_attempts
-        .clamp(1, MAX_TRANSPORT_PUNCH_ATTEMPTS);
+    let max_attempts = config.max_attempts.clamp(1, MAX_TRANSPORT_PUNCH_ATTEMPTS);
     let punch_timeout = clamp_timeout(config.punch_timeout);
     for attempt in 1..=max_attempts {
         report.attempts = attempt;
@@ -813,13 +805,16 @@ pub fn attempt_transport_hole_punch(
 mod tests {
     use super::*;
 
-
     /// Some sandboxes deny UDP send entirely (EPERM even on loopback).
     /// Loopback tests skip there with a printed reason instead of
     /// faking a pass; they run for real wherever UDP is permitted.
     fn udp_loopback_permitted() -> bool {
-        let Ok(a) = UdpSocket::bind("127.0.0.1:0") else { return false };
-        let Ok(b) = UdpSocket::bind("127.0.0.1:0") else { return false };
+        let Ok(a) = UdpSocket::bind("127.0.0.1:0") else {
+            return false;
+        };
+        let Ok(b) = UdpSocket::bind("127.0.0.1:0") else {
+            return false;
+        };
         match b.send_to(b"probe", a.local_addr().unwrap()) {
             Ok(_) => true,
             Err(e) => {
@@ -862,11 +857,17 @@ mod tests {
         let txn = [1u8; 12];
         let good = encode_binding_success_response(&txn, addr("198.51.100.7:1234"));
         // Too short
-        assert_eq!(parse_binding_response(&good[..10], &txn), Err(StunError::TooShort));
+        assert_eq!(
+            parse_binding_response(&good[..10], &txn),
+            Err(StunError::TooShort)
+        );
         // Bad magic
         let mut bad = good.clone();
         bad[4] ^= 0xFF;
-        assert_eq!(parse_binding_response(&bad, &txn), Err(StunError::BadMagicCookie));
+        assert_eq!(
+            parse_binding_response(&bad, &txn),
+            Err(StunError::BadMagicCookie)
+        );
         // Transaction mismatch
         assert_eq!(
             parse_binding_response(&good, &[2u8; 12]),
@@ -882,7 +883,10 @@ mod tests {
         // Truncated attribute (length claims more than present)
         let mut trunc = good.clone();
         trunc.truncate(good.len() - 4);
-        assert_eq!(parse_binding_response(&trunc, &txn), Err(StunError::BadLength));
+        assert_eq!(
+            parse_binding_response(&trunc, &txn),
+            Err(StunError::BadLength)
+        );
         // No mapped address: header only
         let mut empty = encode_binding_request(&txn).to_vec();
         empty[0..2].copy_from_slice(&STUN_BINDING_SUCCESS.to_be_bytes());
@@ -903,13 +907,24 @@ mod tests {
     fn classification_is_honest() {
         let local = addr("192.168.1.5:41000");
         // One differing observation: cannot tell cone from symmetric.
-        assert_eq!(classify_nat(local, addr("203.0.113.1:5000"), None), NatKind::Unknown);
         assert_eq!(
-            classify_nat(local, addr("203.0.113.1:5000"), Some(addr("203.0.113.1:5000"))),
+            classify_nat(local, addr("203.0.113.1:5000"), None),
+            NatKind::Unknown
+        );
+        assert_eq!(
+            classify_nat(
+                local,
+                addr("203.0.113.1:5000"),
+                Some(addr("203.0.113.1:5000"))
+            ),
             NatKind::Cone
         );
         assert_eq!(
-            classify_nat(local, addr("203.0.113.1:5000"), Some(addr("203.0.113.1:6000"))),
+            classify_nat(
+                local,
+                addr("203.0.113.1:5000"),
+                Some(addr("203.0.113.1:6000"))
+            ),
             NatKind::Symmetric
         );
         assert_eq!(classify_nat(local, local, None), NatKind::NoNat);
@@ -937,7 +952,8 @@ mod tests {
         assert_eq!(snap.reflexive_address.as_deref(), Some("203.0.113.1:5000"));
         nat.begin_punch(addr("203.0.113.2:41000")).unwrap();
         assert_eq!(nat.snapshot().state, "punching");
-        nat.record_punch_result(false, "no ack within timeout").unwrap();
+        nat.record_punch_result(false, "no ack within timeout")
+            .unwrap();
         let snap = nat.snapshot();
         assert_eq!(snap.state, "failed");
         assert_eq!(snap.last_error.as_deref(), Some("no ack within timeout"));
@@ -962,7 +978,9 @@ mod tests {
     /// localhost only. Says nothing about WAN/NAT behaviour.
     #[test]
     fn loopback_stun_discovery() {
-        if !udp_loopback_permitted() { return; }
+        if !udp_loopback_permitted() {
+            return;
+        }
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let server_addr = server.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
@@ -975,12 +993,8 @@ mod tests {
                 server.send_to(&resp, from).unwrap();
             }
         });
-        let outcome = discover_reflexive(
-            server_addr,
-            Some(server_addr),
-            Duration::from_secs(2),
-        )
-        .unwrap();
+        let outcome =
+            discover_reflexive(server_addr, Some(server_addr), Duration::from_secs(2)).unwrap();
         handle.join().unwrap();
         // On loopback the reflexive address is the local socket itself.
         assert_eq!(outcome.reflexive.ip(), addr("127.0.0.1:0").ip());
@@ -1002,7 +1016,9 @@ mod tests {
     /// probe/ACK logic on localhost only, not NAT traversal.
     #[test]
     fn loopback_hole_punch() {
-        if !udp_loopback_permitted() { return; }
+        if !udp_loopback_permitted() {
+            return;
+        }
         let a = UdpSocket::bind("127.0.0.1:0").unwrap();
         let b = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (a_addr, b_addr) = (a.local_addr().unwrap(), b.local_addr().unwrap());
@@ -1016,7 +1032,9 @@ mod tests {
 
     #[test]
     fn punch_to_dead_peer_fails_not_succeeds() {
-        if !udp_loopback_permitted() { return; }
+        if !udp_loopback_permitted() {
+            return;
+        }
         let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
         let dead_addr = dead.local_addr().unwrap();
         drop(dead);
@@ -1064,7 +1082,10 @@ mod tests {
         if report.status == "blocked_by_environment" {
             // EPERM is not retried: one attempt is enough to know.
             assert_eq!(report.attempts, 1);
-            eprintln!("transport punch blocked by environment: {:?}", report.last_error);
+            eprintln!(
+                "transport punch blocked by environment: {:?}",
+                report.last_error
+            );
         }
         // Bounded: clamped attempts * clamped timeout, plus slack.
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -1075,7 +1096,9 @@ mod tests {
     /// succeeds only via that ACK. Skips where UDP is denied.
     #[test]
     fn transport_punch_loopback_discovery_and_ack() {
-        if !udp_loopback_permitted() { return; }
+        if !udp_loopback_permitted() {
+            return;
+        }
         // STUN responder.
         let stun = UdpSocket::bind("127.0.0.1:0").unwrap();
         let stun_addr = stun.local_addr().unwrap();

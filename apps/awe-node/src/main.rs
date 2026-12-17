@@ -2,6 +2,14 @@ mod economy_api;
 mod messenger_e2e;
 mod native_ui;
 use anyhow::{Context, Result};
+use awep2p_core::coin_transfer::{TransferError, TransferLedger, TransferReceipt, TRANSFER_STATUS};
+use awep2p_core::contribution_accounting::{
+    compute_accrual, AccrualBreakdown, AccrualRates, ContributionAccountingError,
+    ContributionLedger, ContributionMeasurement, NETWORK_LABEL, PAYOUT_STATUS,
+};
+use awep2p_core::contribution_receipt::{
+    ContributionReceipt, ReceiptError, ReceiptStore, VerifierKind,
+};
 use awep2p_core::data_plane::{
     ManifestAckStatus, StorageManifestAck, StorageManifestTransfer, StorageShardAck,
     StorageShardRequest, StorageShardTransfer, MAX_MANIFEST_ACK_REASON_BYTES, STORAGE_STREAM,
@@ -22,38 +30,13 @@ use awep2p_core::messenger::{
     GroupReceiverState, GroupSealedMessage, GroupSenderKeyDistribution, GroupSenderState,
     PrekeyBundle, PrekeySealedMessage, SealedMessage,
 };
-use messenger_e2e::{group_key_id, hex32, receiver_key, MessengerE2e, MessengerE2eState};
 use awep2p_core::messenger_runtime::MAX_ENVELOPE_CIPHERTEXT_BYTES;
-use awep2p_core::nat_traversal::{
-    NatTraversal, TransportPunchConfig, TransportPunchReport,
-};
+use awep2p_core::nat_traversal::{NatTraversal, TransportPunchConfig, TransportPunchReport};
 use awep2p_core::network::{format_node_descriptor, NetworkError, Node};
 use awep2p_core::network_control::{self, NetworkAction, NetworkControlError, NetworkControlPlane};
 use awep2p_core::network_control_sync::{
     self as network_control_sync, NetworkControlSyncMessage, SnapshotAck, SnapshotAckStatus,
     SnapshotAssembler, NETWORK_CONTROL_SYNC_STREAM, NETWORK_CONTROL_SYNC_VERSION,
-};
-use awep2p_core::contribution_accounting::{
-    compute_accrual, AccrualBreakdown, AccrualRates, ContributionAccountingError,
-    ContributionLedger, ContributionMeasurement, NETWORK_LABEL, PAYOUT_STATUS,
-};
-use awep2p_core::coin_transfer::{
-    TransferError, TransferLedger, TransferReceipt, TRANSFER_STATUS,
-};
-use awep2p_core::contribution_receipt::{
-    ContributionReceipt, ReceiptError, ReceiptStore, VerifierKind,
-};
-use awep2p_core::receipt_cosign::{
-    classify_receipt_trust, decode_transport as decode_cosign_transport,
-    encode_transport as encode_cosign_transport, CoSignOutcome, CoSignRequest, CoSignService,
-    CoSignTransportMessage, CoSignedReceipt, CoSignedReceiptStore, ReceiptTrustLevel,
-    RECEIPT_COSIGN_STREAM,
-};
-use awep2p_core::transfer_delivery::{
-    classify_transfer_trust, decode_transfer_net, encode_transfer_net, AccrualEvidence,
-    AttestationVerifyError, DeliveryAckStatus, TransferAttestOutcome, TransferAttestRequest,
-    TransferAttestService, TransferAttestation, TransferAttestationStore, TransferDelivery,
-    TransferDeliveryAck, TransferNetMessage, TransferTrustLevel, TRANSFER_DELIVERY_STREAM,
 };
 use awep2p_core::onebank::{classify_tier, ResourceContribution};
 use awep2p_core::onecoin::{OnecoinLedger, OnecoinTransaction, ATOMS_PER_COIN};
@@ -64,6 +47,12 @@ use awep2p_core::passkey_store;
 use awep2p_core::peer_identity::{self, PEER_IDENTITY_GOSSIP_STREAM};
 use awep2p_core::policy::{self, NetworkPolicy};
 use awep2p_core::random_id::random_hex_id;
+use awep2p_core::receipt_cosign::{
+    classify_receipt_trust, decode_transport as decode_cosign_transport,
+    encode_transport as encode_cosign_transport, CoSignOutcome, CoSignRequest, CoSignService,
+    CoSignTransportMessage, CoSignedReceipt, CoSignedReceiptStore, ReceiptTrustLevel,
+    RECEIPT_COSIGN_STREAM,
+};
 use awep2p_core::reputation::NodeReputation;
 use awep2p_core::resource_limits::{
     Admission, ResourceLimits as OwnerResourceLimits, ResourceRequest,
@@ -78,6 +67,12 @@ use awep2p_core::storage_pending::{
 };
 use awep2p_core::store::{AppCapability, Store};
 use awep2p_core::supervisor::{PeerSupervisor, SupervisorConfig};
+use awep2p_core::transfer_delivery::{
+    classify_transfer_trust, decode_transfer_net, encode_transfer_net, AccrualEvidence,
+    AttestationVerifyError, DeliveryAckStatus, TransferAttestOutcome, TransferAttestRequest,
+    TransferAttestService, TransferAttestation, TransferAttestationStore, TransferDelivery,
+    TransferDeliveryAck, TransferNetMessage, TransferTrustLevel, TRANSFER_DELIVERY_STREAM,
+};
 use awep2p_core::user_auth::{user_login_message, UserLogin, UserLoginError};
 use awep2p_core::user_registry::{
     self, UserAccount, UserRegistry, UserRegistryError, UserRole, UserStatus,
@@ -90,6 +85,7 @@ use awep2p_core::verifier_net::{self as verifier_net_store, VerifierNet, Verifie
 use awep2p_core::verifier_transport::{
     self as verifier_transport, VerifierSide, VERIFIER_TRANSPORT_STREAM,
 };
+use messenger_e2e::{group_key_id, hex32, receiver_key, MessengerE2e, MessengerE2eState};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -249,7 +245,6 @@ async fn wait_for_manifest_ack(
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
-
 
 /// Distinct remote placement nodes a manifest should be auto-replicated
 /// to after `/api/storage/put`: every non-local node named in the shard
@@ -689,8 +684,7 @@ type ContributionCoSignState = Arc<Mutex<Result<ContributionCoSignNodeState, Str
 /// request id: (authenticated sender hex, inserted-at, outcome).
 /// The requesting handler polls this; entries expire and the map
 /// is bounded, so an unsolicited outcome settles nothing.
-type CoSignPendingState =
-    Arc<Mutex<BTreeMap<String, (String, u64, CoSignOutcome)>>>;
+type CoSignPendingState = Arc<Mutex<BTreeMap<String, (String, u64, CoSignOutcome)>>>;
 
 fn load_contribution_cosign(path: &Path) -> Result<ContributionCoSignNodeState, String> {
     match fs::read(path) {
@@ -739,8 +733,7 @@ enum TransferNetPending {
     Ack(TransferDeliveryAck),
     Outcome(TransferAttestOutcome),
 }
-type TransferNetPendingState =
-    Arc<Mutex<BTreeMap<String, (String, u64, TransferNetPending)>>>;
+type TransferNetPendingState = Arc<Mutex<BTreeMap<String, (String, u64, TransferNetPending)>>>;
 
 fn load_transfer_net(path: &Path) -> Result<TransferNetNodeState, String> {
     match fs::read(path) {
@@ -767,8 +760,9 @@ type NatState = Arc<Mutex<NatTraversal>>;
 fn load_or_create_account_root(path: &Path) -> Result<Identity, String> {
     match fs::read(path) {
         Ok(bytes) => {
-            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("account root file is corrupt, refusing to replace it: {e}"))?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                format!("account root file is corrupt, refusing to replace it: {e}")
+            })?;
             let secret_hex = value
                 .get("secret_hex")
                 .and_then(|v| v.as_str())
@@ -778,13 +772,11 @@ fn load_or_create_account_root(path: &Path) -> Result<Identity, String> {
             let secret: [u8; 32] = secret
                 .try_into()
                 .map_err(|_| "account root secret is not 32 bytes, refusing to replace it")?;
-            let username =
-                Username::new("account-root".to_string()).map_err(|e| e.to_string())?;
+            let username = Username::new("account-root".to_string()).map_err(|e| e.to_string())?;
             Ok(Identity::from_secret(username, secret))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let username =
-                Username::new("account-root".to_string()).map_err(|e| e.to_string())?;
+            let username = Username::new("account-root".to_string()).map_err(|e| e.to_string())?;
             let identity = Identity::generate(username);
             let body = serde_json::json!({
                 "kind": "awenet-account-root-v1",
@@ -889,12 +881,7 @@ fn account_enrollment_invite_response(
         None => 1800,
         Some(v) => match v.as_i64() {
             Some(ttl) => ttl,
-            None => {
-                return account_error(
-                    "400 Bad Request",
-                    "ttl_sec must be an integer".into(),
-                )
-            }
+            None => return account_error("400 Bad Request", "ttl_sec must be an integer".into()),
         },
     };
     match awep2p_core::account_aggregation::create_awenet_invite_with_holder(
@@ -939,8 +926,7 @@ fn account_enrollment_bundle_response(
             "bundle request fields are closed: invite, announcement".into(),
         );
     }
-    let (Some(invite), Some(announcement)) = (obj.get("invite"), obj.get("announcement"))
-    else {
+    let (Some(invite), Some(announcement)) = (obj.get("invite"), obj.get("announcement")) else {
         return account_error(
             "400 Bad Request",
             "invite and announcement are required (announce first via GET /api/identity/announcement, before the holder issues the invite)".into(),
@@ -1137,18 +1123,16 @@ fn contribution_status(
 ) -> (&'static str, String) {
     let stored_now = match storage.stats() {
         Ok(stats) => stats.used,
-        Err(error) => {
-            return (
-                "500 Internal Server Error",
-                serde_json::json!({
-                    "status": "error",
-                    "network": NETWORK_LABEL,
-                    "payout_status": PAYOUT_STATUS,
-                    "error": format!("stored bytes measurement failed, accrual unavailable: {error}"),
-                })
-                .to_string(),
-            )
-        }
+        Err(error) => return (
+            "500 Internal Server Error",
+            serde_json::json!({
+                "status": "error",
+                "network": NETWORK_LABEL,
+                "payout_status": PAYOUT_STATUS,
+                "error": format!("stored bytes measurement failed, accrual unavailable: {error}"),
+            })
+            .to_string(),
+        ),
     };
     let now = now_unix();
     let counter = bytes_served.load(Ordering::Relaxed);
@@ -1169,7 +1153,8 @@ fn contribution_status(
             return (
                 "500 Internal Server Error",
                 serde_json::json!({"status":"error","network":NETWORK_LABEL,
-                    "error":"contribution meter lock failed"}).to_string(),
+                    "error":"contribution meter lock failed"})
+                .to_string(),
             )
         }
     };
@@ -1197,10 +1182,10 @@ fn contribution_accrue(
     ledger_state: &ContributionAccountingState,
     ledger_path: &Path,
 ) -> (&'static str, String) {
-    let stored_now = match storage.stats() {
-        Ok(stats) => stats.used,
-        Err(error) => {
-            return (
+    let stored_now =
+        match storage.stats() {
+            Ok(stats) => stats.used,
+            Err(error) => return (
                 "500 Internal Server Error",
                 serde_json::json!({
                     "status": "error",
@@ -1209,9 +1194,8 @@ fn contribution_accrue(
                     "error": format!("stored bytes measurement failed, nothing accrued: {error}"),
                 })
                 .to_string(),
-            )
-        }
-    };
+            ),
+        };
     let now = now_unix();
     let counter = bytes_served.load(Ordering::Relaxed);
     let meter = match meter_state.lock() {
@@ -1220,7 +1204,8 @@ fn contribution_accrue(
             return (
                 "500 Internal Server Error",
                 serde_json::json!({"status":"error","network":NETWORK_LABEL,
-                    "error":"contribution meter lock failed"}).to_string(),
+                    "error":"contribution meter lock failed"})
+                .to_string(),
             )
         }
     };
@@ -1231,14 +1216,17 @@ fn contribution_accrue(
             return (
                 "500 Internal Server Error",
                 serde_json::json!({"status":"error","network":NETWORK_LABEL,
-                    "error":"contribution ledger lock failed"}).to_string(),
+                    "error":"contribution ledger lock failed"})
+                .to_string(),
             )
         }
     };
     let entry = match ledger.accrue(node, &measurement, &AccrualRates::default(), now) {
         Ok(entry) => entry,
-        Err(error @ (ContributionAccountingError::AlreadyAccrued
-        | ContributionAccountingError::LedgerFull)) => {
+        Err(
+            error @ (ContributionAccountingError::AlreadyAccrued
+            | ContributionAccountingError::LedgerFull),
+        ) => {
             return (
                 "409 Conflict",
                 serde_json::json!({
@@ -1300,7 +1288,6 @@ fn contribution_accrue(
     )
 }
 
-
 /// `GET /api/contribution/epochs`: monthly coin cycle over the
 /// real accrual ledger — UTC calendar-month epoch boundaries,
 /// per-epoch totals summed from measured entries, and the payout
@@ -1314,19 +1301,17 @@ fn contribution_epochs(
 ) -> (&'static str, String) {
     let ledger = match ledger_state.lock() {
         Ok(guard) => guard.clone(),
-        Err(_) => {
-            return (
-                "500 Internal Server Error",
-                serde_json::json!({
-                    "status": "error",
-                    "network": NETWORK_LABEL,
-                    "payout_status": PAYOUT_STATUS,
-                    "is_spendable_balance": false,
-                    "error": "contribution ledger lock failed; epoch totals unavailable, none invented",
-                })
-                .to_string(),
-            )
-        }
+        Err(_) => return (
+            "500 Internal Server Error",
+            serde_json::json!({
+                "status": "error",
+                "network": NETWORK_LABEL,
+                "payout_status": PAYOUT_STATUS,
+                "is_spendable_balance": false,
+                "error": "contribution ledger lock failed; epoch totals unavailable, none invented",
+            })
+            .to_string(),
+        ),
     };
     let report = awep2p_core::coin_epoch::monthly_cycle_report(ledger.entries(), now);
     match serde_json::to_value(&report) {
@@ -1435,9 +1420,7 @@ fn contribution_receipt_json(
 /// Snapshot of the co-signed receipt store, or `None` when the
 /// store is corrupt/locked — callers then annotate receipts as
 /// not co-signed (fail closed, never upgraded).
-fn cosigned_store_snapshot(
-    cosign_state: &ContributionCoSignState,
-) -> Option<CoSignedReceiptStore> {
+fn cosigned_store_snapshot(cosign_state: &ContributionCoSignState) -> Option<CoSignedReceiptStore> {
     cosign_state
         .lock()
         .ok()
@@ -1478,10 +1461,7 @@ fn contribution_receipts_list(
         Ok(guard) => match &*guard {
             Ok(store) => store.clone(),
             Err(message) => {
-                return contribution_receipts_error(
-                    "500 Internal Server Error",
-                    message.clone(),
-                )
+                return contribution_receipts_error("500 Internal Server Error", message.clone())
             }
         },
         Err(_) => {
@@ -1559,10 +1539,7 @@ fn contribution_receipt_import(
         Ok(guard) => match &*guard {
             Ok(store) => store.clone(),
             Err(message) => {
-                return contribution_receipts_error(
-                    "500 Internal Server Error",
-                    message.clone(),
-                )
+                return contribution_receipts_error("500 Internal Server Error", message.clone())
             }
         },
         Err(_) => {
@@ -1573,24 +1550,24 @@ fn contribution_receipt_import(
         }
     };
     let now = now_unix();
-    let replaced_self_receipt =
-        match store.import_network_verified(receipt.clone(), &registry, now) {
-            Ok(replaced) => replaced,
-            Err(error) => {
-                return (
-                    "400 Bad Request",
-                    serde_json::json!({
-                        "status": "rejected",
-                        "network": NETWORK_LABEL,
-                        "payout_status": PAYOUT_STATUS,
-                        "is_spendable_balance": false,
-                        "network_verified": false,
-                        "error": error.to_string(),
-                    })
-                    .to_string(),
-                );
-            }
-        };
+    let replaced_self_receipt = match store.import_network_verified(receipt.clone(), &registry, now)
+    {
+        Ok(replaced) => replaced,
+        Err(error) => {
+            return (
+                "400 Bad Request",
+                serde_json::json!({
+                    "status": "rejected",
+                    "network": NETWORK_LABEL,
+                    "payout_status": PAYOUT_STATUS,
+                    "is_spendable_balance": false,
+                    "network_verified": false,
+                    "error": error.to_string(),
+                })
+                .to_string(),
+            );
+        }
+    };
     if let Err(error) = atomic_write_json_pretty(receipts_path, &store) {
         return contribution_receipts_error(
             "500 Internal Server Error",
@@ -1644,10 +1621,7 @@ fn contribution_receipt_verify(
         }
     };
     let Some(receipt_value) = value.get("receipt") else {
-        return contribution_receipts_error(
-            "400 Bad Request",
-            "receipt is required".to_string(),
-        );
+        return contribution_receipts_error("400 Bad Request", "receipt is required".to_string());
     };
     let receipt: ContributionReceipt = match serde_json::from_value(receipt_value.clone()) {
         Ok(receipt) => receipt,
@@ -1702,9 +1676,7 @@ fn contribution_receipt_verify(
         ),
         (None, _) => (
             false,
-            serde_json::Value::String(
-                "verifier registry unavailable; failing closed".to_string(),
-            ),
+            serde_json::Value::String("verifier registry unavailable; failing closed".to_string()),
         ),
     };
     (
@@ -1755,10 +1727,7 @@ fn contribution_settle(
         Ok(guard) => match &*guard {
             Ok(store) => store.clone(),
             Err(message) => {
-                return contribution_receipts_error(
-                    "500 Internal Server Error",
-                    message.clone(),
-                )
+                return contribution_receipts_error("500 Internal Server Error", message.clone())
             }
         },
         Err(_) => {
@@ -1795,8 +1764,7 @@ fn contribution_settle(
             None => {
                 return contribution_receipts_error(
                     "409 Conflict",
-                    "every accrued entry already has a receipt; nothing new to settle"
-                        .to_string(),
+                    "every accrued entry already has a receipt; nothing new to settle".to_string(),
                 )
             }
         },
@@ -1889,9 +1857,7 @@ fn transfer_error_response(error: &TransferError) -> (&'static str, String) {
 /// Snapshot of stored transfer attestations. `None` on lock
 /// failure or a corrupt store, which every caller treats as
 /// not-network-verified (fail closed).
-fn attestation_store_snapshot(
-    attest_state: &TransferNetState,
-) -> Option<TransferAttestationStore> {
+fn attestation_store_snapshot(attest_state: &TransferNetState) -> Option<TransferAttestationStore> {
     attest_state
         .lock()
         .ok()
@@ -1955,8 +1921,7 @@ fn received_trust_split(
             continue;
         }
         let attestation = store.and_then(|store| store.for_transfer(&receipt.transfer_id));
-        let (_, network_verified, _) =
-            classify_transfer_trust(receipt, attestation, registry, now);
+        let (_, network_verified, _) = classify_transfer_trust(receipt, attestation, registry, now);
         if network_verified {
             verified = verified.saturating_add(receipt.amount_testnet_atoms);
         } else {
@@ -2007,19 +1972,12 @@ fn wallet_status(
             let local_wallet = identity.public.awe_id.to_hex();
             let store = attestation_store_snapshot(attest_state);
             let registry = verifier_registry_snapshot(verifier_net);
-            let (verified_received, unverified_received) = received_trust_split(
-                &transfers,
-                &local_wallet,
-                store.as_ref(),
-                registry.as_ref(),
-            );
-            body["received_network_verified_testnet_atoms"] =
-                serde_json::json!(verified_received);
-            body["received_unverified_testnet_atoms"] =
-                serde_json::json!(unverified_received);
-            body["attestations_count"] = serde_json::json!(
-                store.map(|store| store.attestations().len()).unwrap_or(0)
-            );
+            let (verified_received, unverified_received) =
+                received_trust_split(&transfers, &local_wallet, store.as_ref(), registry.as_ref());
+            body["received_network_verified_testnet_atoms"] = serde_json::json!(verified_received);
+            body["received_unverified_testnet_atoms"] = serde_json::json!(unverified_received);
+            body["attestations_count"] =
+                serde_json::json!(store.map(|store| store.attestations().len()).unwrap_or(0));
             ("200 OK", body.to_string())
         }
         Err(response) => response,
@@ -2043,8 +2001,7 @@ fn transfer_receipt_json(
     } else {
         "received"
     });
-    let attestation =
-        attestations.and_then(|store| store.for_transfer(&receipt.transfer_id));
+    let attestation = attestations.and_then(|store| store.for_transfer(&receipt.transfer_id));
     let (trust_level, network_verified, error) =
         classify_transfer_trust(receipt, attestation, registry, now_unix());
     value["trust_level"] = serde_json::json!(trust_level.as_str());
@@ -2111,16 +2068,10 @@ fn wallet_transfers_list(
             body["transfers_count"] = serde_json::json!(transfers.receipts().len());
             let store = attestation_store_snapshot(attest_state);
             let registry = verifier_registry_snapshot(verifier_net);
-            let (verified_received, unverified_received) = received_trust_split(
-                &transfers,
-                &local_wallet,
-                store.as_ref(),
-                registry.as_ref(),
-            );
-            body["received_network_verified_testnet_atoms"] =
-                serde_json::json!(verified_received);
-            body["received_unverified_testnet_atoms"] =
-                serde_json::json!(unverified_received);
+            let (verified_received, unverified_received) =
+                received_trust_split(&transfers, &local_wallet, store.as_ref(), registry.as_ref());
+            body["received_network_verified_testnet_atoms"] = serde_json::json!(verified_received);
+            body["received_unverified_testnet_atoms"] = serde_json::json!(unverified_received);
             body["transfers"] = serde_json::json!(transfers
                 .receipts()
                 .iter()
@@ -2258,7 +2209,7 @@ fn wallet_transfer(
                 "500 Internal Server Error",
                 "coin_transfer_persist_failed",
                 format!("transfer store persist failed, nothing debited: {error}"),
-             );
+            );
         }
         *guard = Ok(transfers.clone());
     }
@@ -2273,12 +2224,8 @@ fn wallet_transfer(
             body["idempotent_replay"] = serde_json::json!(replayed);
             let store = attestation_store_snapshot(attest_state);
             let registry = verifier_registry_snapshot(verifier_net);
-            body["receipt"] = transfer_receipt_json(
-                &receipt,
-                &local_wallet,
-                store.as_ref(),
-                registry.as_ref(),
-            );
+            body["receipt"] =
+                transfer_receipt_json(&receipt, &local_wallet, store.as_ref(), registry.as_ref());
             ("200 OK", body.to_string())
         }
         Err(response) => response,
@@ -2316,9 +2263,7 @@ fn store_attestation_if_verified(
     attest_path: &Path,
     registry: Option<&VerifierRegistry>,
 ) -> (&'static str, Option<String>) {
-    if attestation.receipt.transfer_id != receipt.transfer_id
-        || attestation.receipt != *receipt
-    {
+    if attestation.receipt.transfer_id != receipt.transfer_id || attestation.receipt != *receipt {
         return (
             "rejected_mismatched",
             Some("attestation does not attest this exact transfer receipt".to_string()),
@@ -2470,12 +2415,8 @@ fn wallet_transfer_import(
         Ok(mut body) => {
             body["status"] = serde_json::json!("transfer_imported");
             let store = attestation_store_snapshot(attest_state);
-            body["receipt"] = transfer_receipt_json(
-                &stored,
-                &local_wallet,
-                store.as_ref(),
-                registry.as_ref(),
-            );
+            body["receipt"] =
+                transfer_receipt_json(&stored, &local_wallet, store.as_ref(), registry.as_ref());
             body["attestation_status"] = serde_json::json!(attestation_status);
             body["attestation_error"] = match attestation_error {
                 Some(error) => serde_json::json!(error),
@@ -2514,12 +2455,8 @@ fn wallet_transfer_verify(
                 .as_ref()
                 .and_then(|store| store.for_transfer(&receipt.transfer_id));
             let attestation = presented.as_ref().or(stored);
-            let (trust_level, network_verified, error) = classify_transfer_trust(
-                &receipt,
-                attestation,
-                registry.as_ref(),
-                now_unix(),
-            );
+            let (trust_level, network_verified, error) =
+                classify_transfer_trust(&receipt, attestation, registry.as_ref(), now_unix());
             (
                 "200 OK",
                 serde_json::json!({
@@ -2890,8 +2827,7 @@ async fn wallet_transfer_attest_remote(
         return wallet_error(
             "400 Bad Request",
             "self_attestation_forbidden",
-            "a node cannot attest its own transfer; name a remote enrolled verifier"
-                .to_string(),
+            "a node cannot attest its own transfer; name a remote enrolled verifier".to_string(),
         );
     }
     let local_wallet = node.identity.public.awe_id.to_hex();
@@ -2904,12 +2840,8 @@ async fn wallet_transfer_attest_remote(
     let registry = verifier_registry_snapshot(verifier_net);
     if let Some(store) = attestation_store_snapshot(attest_state) {
         if let Some(existing) = store.for_transfer(transfer_id) {
-            let (_, network_verified, _) = classify_transfer_trust(
-                &receipt,
-                Some(existing),
-                registry.as_ref(),
-                now_unix(),
-            );
+            let (_, network_verified, _) =
+                classify_transfer_trust(&receipt, Some(existing), registry.as_ref(), now_unix());
             if network_verified {
                 return wallet_error(
                     "409 Conflict",
@@ -2976,7 +2908,11 @@ async fn wallet_transfer_attest_remote(
     ) {
         Ok(request) => request,
         Err(error) => {
-            return wallet_error("409 Conflict", "attestation_request_invalid", error.to_string())
+            return wallet_error(
+                "409 Conflict",
+                "attestation_request_invalid",
+                error.to_string(),
+            )
         }
     };
     let payload = match encode_transfer_net(&TransferNetMessage::AttestRequest(request.clone())) {
@@ -3046,8 +2982,7 @@ async fn wallet_transfer_attest_remote(
             }
             let mut body = attest_outcome_json(&outcome, registry.as_ref(), now_unix());
             body["request"] = serde_json::to_value(&request).unwrap_or_default();
-            body["transport"] =
-                serde_json::Value::String("peer_transport_stream_209".to_string());
+            body["transport"] = serde_json::Value::String("peer_transport_stream_209".to_string());
             if body["network_verified"] != serde_json::Value::Bool(true) {
                 // Attested, but this node's founder has not
                 // approved the verifier: honest
@@ -3080,8 +3015,7 @@ async fn wallet_transfer_attest_remote(
             }
             let mut body = attest_outcome_json(&outcome, registry.as_ref(), now_unix());
             body["request"] = serde_json::to_value(&request).unwrap_or_default();
-            body["transport"] =
-                serde_json::Value::String("peer_transport_stream_209".to_string());
+            body["transport"] = serde_json::Value::String("peer_transport_stream_209".to_string());
             ("403 Forbidden", body.to_string())
         }
     }
@@ -3611,10 +3545,7 @@ fn contribution_cosign_status(
         Ok(guard) => match &*guard {
             Ok(state) => state.clone(),
             Err(message) => {
-                return contribution_receipts_error(
-                    "500 Internal Server Error",
-                    message.clone(),
-                )
+                return contribution_receipts_error("500 Internal Server Error", message.clone())
             }
         },
         Err(_) => {
@@ -3718,10 +3649,7 @@ fn contribution_cosign_import(
         Ok(guard) => match &*guard {
             Ok(state) => state.clone(),
             Err(message) => {
-                return contribution_receipts_error(
-                    "500 Internal Server Error",
-                    message.clone(),
-                )
+                return contribution_receipts_error("500 Internal Server Error", message.clone())
             }
         },
         Err(_) => {
@@ -3829,8 +3757,7 @@ async fn contribution_cosign_request_remote(
     if target_key == node.identity.public.public_key {
         return contribution_receipts_error(
             "400 Bad Request",
-            "a node cannot co-sign its own receipt; name a remote enrolled verifier"
-                .to_string(),
+            "a node cannot co-sign its own receipt; name a remote enrolled verifier".to_string(),
         );
     }
     let requested_entry_id = parsed
@@ -3936,21 +3863,13 @@ async fn contribution_cosign_request_remote(
         }
     };
     let now = now_unix();
-    let request = match CoSignRequest::create(
-        &node.identity,
-        receipt,
-        &target_key,
-        &nonce,
-        now,
-    ) {
+    let request = match CoSignRequest::create(&node.identity, receipt, &target_key, &nonce, now) {
         Ok(request) => request,
         Err(error) => {
             return contribution_receipts_error("409 Conflict", error.to_string());
         }
     };
-    let payload = match encode_cosign_transport(&CoSignTransportMessage::Request(
-        request.clone(),
-    )) {
+    let payload = match encode_cosign_transport(&CoSignTransportMessage::Request(request.clone())) {
         Ok(payload) => payload,
         Err(error) => {
             return contribution_receipts_error(
@@ -4011,9 +3930,7 @@ async fn contribution_cosign_request_remote(
             }
             let mut body = cosign_outcome_json(&outcome, registry.as_ref(), now_unix());
             body["request"] = serde_json::to_value(&request).unwrap_or_default();
-            body["transport"] = serde_json::Value::String(
-                "peer_transport_stream_207".to_string(),
-            );
+            body["transport"] = serde_json::Value::String("peer_transport_stream_207".to_string());
             if body["network_verified"] != serde_json::Value::Bool(true) {
                 // Co-signed, but this node's founder has not approved
                 // the verifier: honest not-network-verified, not
@@ -4045,9 +3962,10 @@ async fn contribution_cosign_request_remote(
                     )
                 }
             };
-            if let Err(error) = state
-                .store
-                .import_network_verified(cosigned.clone(), &registry, now_unix())
+            if let Err(error) =
+                state
+                    .store
+                    .import_network_verified(cosigned.clone(), &registry, now_unix())
             {
                 return contribution_receipts_error("409 Conflict", error.to_string());
             }
@@ -4075,9 +3993,7 @@ async fn contribution_cosign_request_remote(
             }
             let mut body = cosign_outcome_json(&outcome, registry.as_ref(), now_unix());
             body["request"] = serde_json::to_value(&request).unwrap_or_default();
-            body["transport"] = serde_json::Value::String(
-                "peer_transport_stream_207".to_string(),
-            );
+            body["transport"] = serde_json::Value::String("peer_transport_stream_207".to_string());
             ("403 Forbidden", body.to_string())
         }
     }
@@ -5325,10 +5241,7 @@ fn http_response_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8>
 /// the header terminator; if it is missing the bytes pass through
 /// unchanged rather than being truncated blindly.
 fn strip_http_body(response: Vec<u8>) -> Vec<u8> {
-    match response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-    {
+    match response.windows(4).position(|window| window == b"\r\n\r\n") {
         Some(end) => response[..end + 4].to_vec(),
         None => response,
     }
@@ -6582,7 +6495,6 @@ fn gossip_metrics_json(
     })
 }
 
-
 /// A known site-host path: `/site/<64-hex site id>` optionally
 /// followed by `/...`. Anything else under `/site/` (short or
 /// non-hex id, extra characters glued to the id) is not a known
@@ -6696,45 +6608,105 @@ fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
         // GET-only (HEAD routes as GET); naming them here makes
         // OPTIONS answer 204 + Allow and wrong methods reach the
         // honest 405 arm instead of running the handler.
-        "/" | "/index.html" | "/style.css" | "/app.js" | "/onecoin.js" | "/onecoin.css"
-        | "/economy.css" | "/awenetwork.js" | "/storefront.js" | "/founder.js"
-        | "/vendor/qrcode.js" | "/i18n.js" | "/api/node" | "/api/policy" | "/api/status"
-        | "/api/federation" | "/api/health" | "/api/call/signals" | "/api/groups"
-        | "/api/channels" | "/api/messenger" | "/api/store/catalog" | "/api/security"
-        | "/api/storage/get" | "/api/storage/health" | "/api/storage"
-        | "/api/admin/users" | "/api/auth/session" | "/api/identity/gossip/metrics"
-        | "/api/identity/peers" | "/api/identity/peers/export" | "/api/onebank/wallet"
-        | "/api/security/passkeys" | "/api/sites" | "/api/storage/manifests"
-        | "/api/users" | "/api/network/topology" | "/api/contribution"
+        "/"
+        | "/index.html"
+        | "/style.css"
+        | "/app.js"
+        | "/onecoin.js"
+        | "/onecoin.css"
+        | "/economy.css"
+        | "/awenetwork.js"
+        | "/storefront.js"
+        | "/founder.js"
+        | "/vendor/qrcode.js"
+        | "/i18n.js"
+        | "/api/node"
+        | "/api/policy"
+        | "/api/status"
+        | "/api/federation"
+        | "/api/health"
+        | "/api/call/signals"
+        | "/api/groups"
+        | "/api/channels"
+        | "/api/messenger"
+        | "/api/store/catalog"
+        | "/api/security"
+        | "/api/storage/get"
+        | "/api/storage/health"
+        | "/api/storage"
+        | "/api/admin/users"
+        | "/api/auth/session"
+        | "/api/identity/gossip/metrics"
+        | "/api/identity/peers"
+        | "/api/identity/peers/export"
+        | "/api/onebank/wallet"
+        | "/api/security/passkeys"
+        | "/api/sites"
+        | "/api/storage/manifests"
+        | "/api/users"
+        | "/api/network/topology"
+        | "/api/contribution"
         | "/api/messenger/prekeys"
-        | "/api/account/aggregation" | "/api/contribution/receipts"
-        | "/api/contribution/epochs" | "/api/network/nat"
-        | "/api/wallet" | "/api/wallet/transfers" => "GET",
-        "/api/admin/users/role" | "/api/admin/users/status" | "/api/auth/challenge"
-        | "/api/auth/login" | "/api/auth/logout" | "/api/call/signal"
-        | "/api/channels/create" | "/api/channels/publish" | "/api/channels/subscribe"
-        | "/api/connect" | "/api/federation/generate" | "/api/federation/import"
-        | "/api/groups/create" | "/api/groups/members" | "/api/groups/send" | "/api/identity/peers/sync"
-        | "/api/messenger/send" | "/api/onebank/wallet/send" | "/api/resources/admit"
-        | "/api/sites/publish" | "/api/storage/manifests/replicate" | "/api/storage/push"
-        | "/api/storage/put" | "/api/store/install" | "/api/users/register"
-        | "/api/contribution/accrue" | "/api/contribution/settle"
-        | "/api/contribution/receipts/verify" | "/api/contribution/receipts/import"
+        | "/api/account/aggregation"
+        | "/api/contribution/receipts"
+        | "/api/contribution/epochs"
+        | "/api/network/nat"
+        | "/api/wallet"
+        | "/api/wallet/transfers" => "GET",
+        "/api/admin/users/role"
+        | "/api/admin/users/status"
+        | "/api/auth/challenge"
+        | "/api/auth/login"
+        | "/api/auth/logout"
+        | "/api/call/signal"
+        | "/api/channels/create"
+        | "/api/channels/publish"
+        | "/api/channels/subscribe"
+        | "/api/connect"
+        | "/api/federation/generate"
+        | "/api/federation/import"
+        | "/api/groups/create"
+        | "/api/groups/members"
+        | "/api/groups/send"
+        | "/api/identity/peers/sync"
+        | "/api/messenger/send"
+        | "/api/onebank/wallet/send"
+        | "/api/resources/admit"
+        | "/api/sites/publish"
+        | "/api/storage/manifests/replicate"
+        | "/api/storage/push"
+        | "/api/storage/put"
+        | "/api/store/install"
+        | "/api/users/register"
+        | "/api/contribution/accrue"
+        | "/api/contribution/settle"
+        | "/api/contribution/receipts/verify"
+        | "/api/contribution/receipts/import"
         | "/api/contribution/cosign/request"
         | "/api/contribution/cosign/import"
-        | "/api/wallet/transfer" | "/api/wallet/transfers/import"
-        | "/api/wallet/transfers/verify" | "/api/wallet/transfers/deliver"
-        | "/api/wallet/transfers/attest" | "/api/wallet/transfers/attest/intake"
-        | "/api/account/enrollment/invite" | "/api/account/enrollment/bundle"
-        | "/api/account/enrollment/assemble" | "/api/account/holder-consent"
+        | "/api/wallet/transfer"
+        | "/api/wallet/transfers/import"
+        | "/api/wallet/transfers/verify"
+        | "/api/wallet/transfers/deliver"
+        | "/api/wallet/transfers/attest"
+        | "/api/wallet/transfers/attest/intake"
+        | "/api/account/enrollment/invite"
+        | "/api/account/enrollment/bundle"
+        | "/api/account/enrollment/assemble"
+        | "/api/account/holder-consent"
         | "/api/network/nat/discover"
-        | "/api/messenger/prekeys/publish" | "/api/messenger/prekeys/request"
-        | "/api/messenger/prekeys/rotate" | "/api/messenger/prekeys/import"
+        | "/api/messenger/prekeys/publish"
+        | "/api/messenger/prekeys/request"
+        | "/api/messenger/prekeys/rotate"
+        | "/api/messenger/prekeys/import"
         | "/api/messenger/prekeys/replenish"
         | "/api/network/nat/punch" => "POST",
-        "/api/identity/announcement" | "/api/network/control" | "/api/onebank/contribution"
+        "/api/identity/announcement"
+        | "/api/network/control"
+        | "/api/onebank/contribution"
         | "/api/contribution/cosign"
-        | "/api/onebank/exchange/offers" | "/api/resources/limits" => "GET, POST",
+        | "/api/onebank/exchange/offers"
+        | "/api/resources/limits" => "GET, POST",
         // Parameterized routes: `/api/users/<awe-id>` is read-only
         // and `/api/sites/<domain>` reads or unpublishes. Their
         // exact siblings above already returned, so the prefix
@@ -6900,7 +6872,11 @@ async fn nat_discover_response(
     } else {
         match serde_json::from_str(raw_body) {
             Ok(v) => v,
-            Err(e) => return ("400 Bad Request", serde_json::json!({"status":"error","error":format!("invalid discover JSON: {e}")}).to_string()),
+            Err(e) => return (
+                "400 Bad Request",
+                serde_json::json!({"status":"error","error":format!("invalid discover JSON: {e}")})
+                    .to_string(),
+            ),
         }
     };
     let pick = |key: &str, env_key: &str| -> Option<String> {
@@ -6921,14 +6897,31 @@ async fn nat_discover_response(
     let second_str = pick("second_stun_server", "AWENET_STUN_SERVER_2");
     let server = match resolve_udp_addr(&server_str) {
         Ok(a) => a,
-        Err(e) => return ("400 Bad Request", serde_json::json!({"status":"error","error":e}).to_string()),
+        Err(e) => {
+            return (
+                "400 Bad Request",
+                serde_json::json!({"status":"error","error":e}).to_string(),
+            )
+        }
     };
     let second = match second_str.as_deref().map(resolve_udp_addr).transpose() {
         Ok(a) => a,
-        Err(e) => return ("400 Bad Request", serde_json::json!({"status":"error","error":e}).to_string()),
+        Err(e) => {
+            return (
+                "400 Bad Request",
+                serde_json::json!({"status":"error","error":e}).to_string(),
+            )
+        }
     };
-    if let Err(e) = state.lock().map(|mut nat| nat.begin_discovery(&server_str)).unwrap_or_else(|_| Err("nat state lock poisoned".into())) {
-        return ("409 Conflict", serde_json::json!({"status":"error","error":e}).to_string());
+    if let Err(e) = state
+        .lock()
+        .map(|mut nat| nat.begin_discovery(&server_str))
+        .unwrap_or_else(|_| Err("nat state lock poisoned".into()))
+    {
+        return (
+            "409 Conflict",
+            serde_json::json!({"status":"error","error":e}).to_string(),
+        );
     }
     let outcome = tokio::task::spawn_blocking(move || {
         awep2p_core::nat_traversal::discover_reflexive(
@@ -6941,7 +6934,8 @@ async fn nat_discover_response(
     match outcome {
         Ok(Ok(found)) => {
             if let Ok(mut nat) = state.lock() {
-                let _ = nat.record_observation(found.local, found.reflexive, found.second_reflexive);
+                let _ =
+                    nat.record_observation(found.local, found.reflexive, found.second_reflexive);
             }
             ("200 OK", nat_status_json(state, transport_punch.clone()))
         }
@@ -6957,7 +6951,10 @@ async fn nat_discover_response(
             if let Ok(mut nat) = state.lock() {
                 let _ = nat.record_discovery_failure(reason.clone());
             }
-            ("500 Internal Server Error", serde_json::json!({"status":"error","error":reason}).to_string())
+            (
+                "500 Internal Server Error",
+                serde_json::json!({"status":"error","error":reason}).to_string(),
+            )
         }
     }
 }
@@ -6970,19 +6967,43 @@ async fn nat_punch_response(
     transport_punch: Option<TransportPunchReport>,
     raw_body: &str,
 ) -> (&'static str, String) {
-    let parsed: serde_json::Value = match serde_json::from_str(raw_body) {
-        Ok(v) => v,
-        Err(e) => return ("400 Bad Request", serde_json::json!({"status":"error","error":format!("invalid punch JSON: {e}")}).to_string()),
-    };
-    let Some(peer_str) = parsed.get("peer").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) else {
-        return ("400 Bad Request", serde_json::json!({"status":"error","error":"peer (ip:port) is required"}).to_string());
+    let parsed: serde_json::Value =
+        match serde_json::from_str(raw_body) {
+            Ok(v) => v,
+            Err(e) => return (
+                "400 Bad Request",
+                serde_json::json!({"status":"error","error":format!("invalid punch JSON: {e}")})
+                    .to_string(),
+            ),
+        };
+    let Some(peer_str) = parsed
+        .get("peer")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+    else {
+        return (
+            "400 Bad Request",
+            serde_json::json!({"status":"error","error":"peer (ip:port) is required"}).to_string(),
+        );
     };
     let peer = match resolve_udp_addr(peer_str) {
         Ok(a) => a,
-        Err(e) => return ("400 Bad Request", serde_json::json!({"status":"error","error":e}).to_string()),
+        Err(e) => {
+            return (
+                "400 Bad Request",
+                serde_json::json!({"status":"error","error":e}).to_string(),
+            )
+        }
     };
-    if let Err(e) = state.lock().map(|mut nat| nat.begin_punch(peer)).unwrap_or_else(|_| Err("nat state lock poisoned".into())) {
-        return ("409 Conflict", serde_json::json!({"status":"error","error":e}).to_string());
+    if let Err(e) = state
+        .lock()
+        .map(|mut nat| nat.begin_punch(peer))
+        .unwrap_or_else(|_| Err("nat state lock poisoned".into()))
+    {
+        return (
+            "409 Conflict",
+            serde_json::json!({"status":"error","error":e}).to_string(),
+        );
     }
     let nonce = random_hex_id(8).unwrap_or_else(|_| format!("{}", now_unix()));
     let outcome = tokio::task::spawn_blocking(move || {
@@ -6995,23 +7016,34 @@ async fn nat_punch_response(
     .await;
     match outcome {
         Ok(Ok(true)) => {
-            if let Ok(mut nat) = state.lock() { let _ = nat.record_punch_result(true, ""); }
+            if let Ok(mut nat) = state.lock() {
+                let _ = nat.record_punch_result(true, "");
+            }
             ("200 OK", nat_status_json(state, transport_punch.clone()))
         }
         Ok(Ok(false)) => {
             let reason = format!("no probe acknowledgement from {peer} within 3s; peer may be unreachable, behind symmetric NAT, or not punching back");
-            if let Ok(mut nat) = state.lock() { let _ = nat.record_punch_result(false, &reason); }
+            if let Ok(mut nat) = state.lock() {
+                let _ = nat.record_punch_result(false, &reason);
+            }
             ("200 OK", nat_status_json(state, transport_punch.clone()))
         }
         Ok(Err(e)) => {
             let reason = format!("hole punch to {peer} failed: {e}");
-            if let Ok(mut nat) = state.lock() { let _ = nat.record_punch_result(false, &reason); }
+            if let Ok(mut nat) = state.lock() {
+                let _ = nat.record_punch_result(false, &reason);
+            }
             ("502 Bad Gateway", serde_json::json!({"status":"error","error":reason,"nat":serde_json::from_str::<serde_json::Value>(&nat_status_json(state, transport_punch.clone())).ok().and_then(|v| v.get("nat").cloned())}).to_string())
         }
         Err(e) => {
             let reason = format!("hole punch task failed: {e}");
-            if let Ok(mut nat) = state.lock() { let _ = nat.record_punch_result(false, &reason); }
-            ("500 Internal Server Error", serde_json::json!({"status":"error","error":reason}).to_string())
+            if let Ok(mut nat) = state.lock() {
+                let _ = nat.record_punch_result(false, &reason);
+            }
+            (
+                "500 Internal Server Error",
+                serde_json::json!({"status":"error","error":reason}).to_string(),
+            )
         }
     }
 }
@@ -7165,12 +7197,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         if method != "GET" {
             let allow = allowed_methods_for_path(&format!("/site/{id}"));
             let response = if method == "OPTIONS" {
-                http_response_with_allow(
-                    "204 No Content",
-                    "text/plain; charset=utf-8",
-                    "",
-                    allow,
-                )
+                http_response_with_allow("204 No Content", "text/plain; charset=utf-8", "", allow)
             } else {
                 method_not_allowed_response(allow)
             };
@@ -10588,7 +10615,6 @@ fn data_dir_for_api() -> String {
     }
 }
 
-
 /// A storage file_id is exactly 32 bytes hex-encoded. Anything else
 /// (path separators, `..`, wrong length) must never name a manifest file.
 fn valid_storage_file_id(file_id: &str) -> bool {
@@ -10629,7 +10655,10 @@ fn storage_manifest_export(manifest_dir: &Path) -> serde_json::Value {
     let mut manifests = Vec::new();
     let mut invalid = 0usize;
     for name in &names {
-        let stem = name.strip_suffix(".json").unwrap_or(name).to_ascii_lowercase();
+        let stem = name
+            .strip_suffix(".json")
+            .unwrap_or(name)
+            .to_ascii_lowercase();
         let parsed = fs::metadata(manifest_dir.join(name))
             .ok()
             .filter(|meta| meta.len() <= STORAGE_MANIFEST_MAX_BYTES)
@@ -11238,8 +11267,7 @@ fn gossip_payloads(
     let mut payloads: Vec<(Vec<u8>, Vec<String>)> = Vec::new();
     let mut skipped_keys: Vec<String> = Vec::new();
     let mut chunk: Vec<serde_json::Value> = Vec::new();
-    let flush = |chunk: &mut Vec<serde_json::Value>,
-                 payloads: &mut Vec<(Vec<u8>, Vec<String>)>| {
+    let flush = |chunk: &mut Vec<serde_json::Value>, payloads: &mut Vec<(Vec<u8>, Vec<String>)>| {
         if chunk.is_empty() {
             return;
         }
@@ -11325,9 +11353,12 @@ async fn peer_gossip_cycle(
         return;
     }
     let now = now_unix() as i64;
-    let own_fresh = relay_state.own_announcement.as_ref().is_some_and(|(_, built_at)| {
-        now >= *built_at && now - *built_at < GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS
-    });
+    let own_fresh = relay_state
+        .own_announcement
+        .as_ref()
+        .is_some_and(|(_, built_at)| {
+            now >= *built_at && now - *built_at < GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS
+        });
     if !own_fresh {
         match peer_identity::build_announcement(
             &node.identity,
@@ -11341,14 +11372,16 @@ async fn peer_gossip_cycle(
                 // Fall back to the cached copy only while it is
                 // still unexpired; otherwise fail this tick closed
                 // rather than relaying peers without ourselves.
-                let cached_valid = relay_state.own_announcement.as_ref().is_some_and(
-                    |(cached, _)| {
-                        cached
-                            .get("expiresAtEpoch")
-                            .and_then(|v| v.as_i64())
-                            .is_some_and(|expires| expires > now)
-                    },
-                );
+                let cached_valid =
+                    relay_state
+                        .own_announcement
+                        .as_ref()
+                        .is_some_and(|(cached, _)| {
+                            cached
+                                .get("expiresAtEpoch")
+                                .and_then(|v| v.as_i64())
+                                .is_some_and(|expires| expires > now)
+                        });
                 if !cached_valid {
                     relay_state.own_announcement = None;
                     return;
@@ -11742,10 +11775,8 @@ async fn autonomous_repair_cycle(
     let Ok(entries) = fs::read_dir(&manifest_dir) else {
         return;
     };
-    let manifest_paths = repair_manifest_window(
-        entries.flatten().map(|entry| entry.path()).collect(),
-        cycle,
-    );
+    let manifest_paths =
+        repair_manifest_window(entries.flatten().map(|entry| entry.path()).collect(), cycle);
     let mut budget = RepairBudget::new();
 
     let peers = node.peers().await;
@@ -12495,8 +12526,7 @@ async fn run_product() -> Result<()> {
             eprintln!("AWENET: transfer attestation unavailable: {error}");
         }
     }
-    let transfer_net_pending: TransferNetPendingState =
-        Arc::new(Mutex::new(BTreeMap::new()));
+    let transfer_net_pending: TransferNetPendingState = Arc::new(Mutex::new(BTreeMap::new()));
     let bytes_served: BytesServedCounter = Arc::new(AtomicU64::new(0));
     let contribution_meter: ContributionMeterState = Arc::new(Mutex::new(ContributionMeter {
         period_start_unix: now_unix(),
@@ -12506,8 +12536,7 @@ async fn run_product() -> Result<()> {
     // 33ID account root: stable across restarts; corrupt file fails
     // closed at the endpoint, never silently re-minted.
     let account_root_path = data_dir.join("account-root.json");
-    let account_root: AccountRootState =
-        Arc::new(load_or_create_account_root(&account_root_path));
+    let account_root: AccountRootState = Arc::new(load_or_create_account_root(&account_root_path));
     if let Err(error) = account_root.as_ref() {
         eprintln!("AWENET: account aggregation unavailable: {error}");
     }
@@ -13222,16 +13251,12 @@ async fn run_product() -> Result<()> {
                                             "rejected"
                                         }
                                     );
-                                    match encode_cosign_transport(
-                                        &CoSignTransportMessage::Outcome(outcome),
-                                    ) {
+                                    match encode_cosign_transport(&CoSignTransportMessage::Outcome(
+                                        outcome,
+                                    )) {
                                         Ok(bytes) => {
                                             if let Err(error) = dispatcher_node
-                                                .send_to_peer(
-                                                    &sender,
-                                                    RECEIPT_COSIGN_STREAM,
-                                                    bytes,
-                                                )
+                                                .send_to_peer(&sender, RECEIPT_COSIGN_STREAM, bytes)
                                                 .await
                                             {
                                                 eprintln!(
@@ -13255,12 +13280,8 @@ async fn run_product() -> Result<()> {
                         }
                         Ok(CoSignTransportMessage::Outcome(outcome)) => {
                             let request_id = match &outcome {
-                                CoSignOutcome::CoSigned(cosigned) => {
-                                    cosigned.request_id.clone()
-                                }
-                                CoSignOutcome::Rejected(rejection) => {
-                                    rejection.request_id.clone()
-                                }
+                                CoSignOutcome::CoSigned(cosigned) => cosigned.request_id.clone(),
+                                CoSignOutcome::Rejected(rejection) => rejection.request_id.clone(),
                             };
                             if let Ok(mut pending) = dispatcher_cosign_pending.lock() {
                                 let now = now_unix();
@@ -13268,10 +13289,7 @@ async fn run_product() -> Result<()> {
                                     now.saturating_sub(*inserted) <= 120
                                 });
                                 if pending.len() < 64 {
-                                    pending.insert(
-                                        request_id,
-                                        (hex::encode(sender), now, outcome),
-                                    );
+                                    pending.insert(request_id, (hex::encode(sender), now, outcome));
                                 }
                             }
                         }
@@ -13323,15 +13341,11 @@ async fn run_product() -> Result<()> {
                                         .send_to_peer(&sender, TRANSFER_DELIVERY_STREAM, bytes)
                                         .await
                                     {
-                                        eprintln!(
-                                            "transfer delivery ack delivery failed: {error}"
-                                        );
+                                        eprintln!("transfer delivery ack delivery failed: {error}");
                                     }
                                 }
                                 Err(error) => {
-                                    eprintln!(
-                                        "transfer delivery ack encoding failed: {error}"
-                                    );
+                                    eprintln!("transfer delivery ack encoding failed: {error}");
                                 }
                             }
                         }
@@ -13344,11 +13358,7 @@ async fn run_product() -> Result<()> {
                                 if pending.len() < 64 {
                                     pending.insert(
                                         format!("ack:{}", ack.transfer_id),
-                                        (
-                                            hex::encode(sender),
-                                            now,
-                                            TransferNetPending::Ack(ack),
-                                        ),
+                                        (hex::encode(sender), now, TransferNetPending::Ack(ack)),
                                     );
                                 }
                             }
@@ -13375,9 +13385,9 @@ async fn run_product() -> Result<()> {
                                             "rejected"
                                         }
                                     );
-                                    match encode_transfer_net(
-                                        &TransferNetMessage::AttestOutcome(outcome),
-                                    ) {
+                                    match encode_transfer_net(&TransferNetMessage::AttestOutcome(
+                                        outcome,
+                                    )) {
                                         Ok(bytes) => {
                                             if let Err(error) = dispatcher_node
                                                 .send_to_peer(
@@ -13689,8 +13699,7 @@ async fn run_product() -> Result<()> {
                                                         // history: a (re-)joining
                                                         // member starts empty.
                                                         let mut fresh = group;
-                                                        fresh["messages"] =
-                                                            serde_json::json!([]);
+                                                        fresh["messages"] = serde_json::json!([]);
                                                         push_json_bounded(
                                                             groups,
                                                             fresh,
@@ -13711,9 +13720,7 @@ async fn run_product() -> Result<()> {
                                                         dispatcher_messenger_e2e.lock()
                                                     {
                                                         e2e.forget_group_receivers(&gid);
-                                                        e2e.save(
-                                                            &dispatcher_messenger_e2e_path,
-                                                        );
+                                                        e2e.save(&dispatcher_messenger_e2e_path);
                                                     }
                                                 }
                                                 // Unknown group we do not belong
@@ -14019,8 +14026,8 @@ async fn run_product() -> Result<()> {
                             };
                             if let Some(sealed) = sealed {
                                 let forward_secrecy = sealed.one_time_prekey_id.is_some();
-                                let opened = dispatcher_messenger_e2e.lock().ok().and_then(
-                                    |mut state| {
+                                let opened =
+                                    dispatcher_messenger_e2e.lock().ok().and_then(|mut state| {
                                         let result = open_message_prekey(
                                             &dispatcher_node.identity,
                                             &mut state.prekeys,
@@ -14035,8 +14042,7 @@ async fn run_product() -> Result<()> {
                                         // one-time secret must stay consumed.
                                         state.save(&dispatcher_messenger_e2e_path);
                                         result.ok()
-                                    },
-                                );
+                                    });
                                 if let Some(opened) = opened {
                                     if let Ok(text_value) = String::from_utf8(opened.payload) {
                                         let item = serde_json::json!({
@@ -14131,14 +14137,13 @@ async fn run_product() -> Result<()> {
                                         .and_then(|v| v.as_array())
                                         .cloned()
                                         .unwrap_or_default();
-                                    let local_hex =
-                                        dispatcher_node.identity.public.awe_id.to_hex();
+                                    let local_hex = dispatcher_node.identity.public.awe_id.to_hex();
                                     members
                                         .iter()
                                         .any(|v| v.as_str() == Some(local_hex.as_str()))
-                                        && members
-                                            .iter()
-                                            .any(|v| v.as_str() == Some(hex::encode(sender).as_str()))
+                                        && members.iter().any(|v| {
+                                            v.as_str() == Some(hex::encode(sender).as_str())
+                                        })
                                 })
                                 .unwrap_or(false);
                             if group_ok {
@@ -14147,18 +14152,16 @@ async fn run_product() -> Result<()> {
                                         open_message(&dispatcher_node.identity, &sealed)
                                     {
                                         if opened.sender == sender {
-                                            if let Ok(dist) =
-                                                serde_json::from_slice::<
-                                                    GroupSenderKeyDistribution,
-                                                >(&opened.payload)
-                                            {
+                                            if let Ok(dist) = serde_json::from_slice::<
+                                                GroupSenderKeyDistribution,
+                                            >(
+                                                &opened.payload
+                                            ) {
                                                 if dist.sender == sender
                                                     && dist.group_id == group_key_id(&gid)
                                                 {
                                                     if let Ok(receiver) =
-                                                        GroupReceiverState::from_distribution(
-                                                            &dist,
-                                                        )
+                                                        GroupReceiverState::from_distribution(&dist)
                                                     {
                                                         if let Ok(mut state) =
                                                             dispatcher_messenger_e2e.lock()
@@ -14195,8 +14198,7 @@ async fn run_product() -> Result<()> {
                                 }
                             }
                         }
-                        if message.get("kind").and_then(|v| v.as_str())
-                            == Some("awe.group.e2e.v1")
+                        if message.get("kind").and_then(|v| v.as_str()) == Some("awe.group.e2e.v1")
                         {
                             // Group ciphertext: decrypted only with a
                             // previously distributed sender chain, after
@@ -14214,10 +14216,8 @@ async fn run_product() -> Result<()> {
                                 .unwrap_or("")
                                 .to_string();
                             let sender_hex = hex::encode(sender);
-                            let claimed_sender = message
-                                .get("sender")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
+                            let claimed_sender =
+                                message.get("sender").and_then(|v| v.as_str()).unwrap_or("");
                             let sealed = match (
                                 message.get("epoch").and_then(|v| v.as_u64()),
                                 message.get("iteration").and_then(|v| v.as_u64()),
@@ -14258,8 +14258,8 @@ async fn run_product() -> Result<()> {
                                 _ => None,
                             };
                             if let Some(sealed) = sealed {
-                                let opened = dispatcher_messenger_e2e.lock().ok().and_then(
-                                    |mut state| {
+                                let opened =
+                                    dispatcher_messenger_e2e.lock().ok().and_then(|mut state| {
                                         let key = receiver_key(&gid, &sender_hex);
                                         let result = state
                                             .group_receivers
@@ -14269,8 +14269,7 @@ async fn run_product() -> Result<()> {
                                             state.save(&dispatcher_messenger_e2e_path);
                                         }
                                         result
-                                    },
-                                );
+                                    });
                                 if let Some(opened) = opened {
                                     if let Ok(text_value) = String::from_utf8(opened.payload) {
                                         let item = serde_json::json!({
@@ -14297,8 +14296,7 @@ async fn run_product() -> Result<()> {
                                                     .and_then(|v| v.as_array())
                                                     .map(|a| {
                                                         a.iter().any(|v| {
-                                                            v.as_str()
-                                                                == Some(sender_hex.as_str())
+                                                            v.as_str() == Some(sender_hex.as_str())
                                                         })
                                                     })
                                                     .unwrap_or(false);
@@ -14370,8 +14368,7 @@ async fn run_product() -> Result<()> {
                                 _ => None,
                             };
                             if let Some(sealed) = sealed {
-                                if let Ok(opened) =
-                                    open_message(&dispatcher_node.identity, &sealed)
+                                if let Ok(opened) = open_message(&dispatcher_node.identity, &sealed)
                                 {
                                     if let Ok(text_value) = String::from_utf8(opened.payload) {
                                         let item = serde_json::json!({
@@ -15183,22 +15180,21 @@ mod policy_lock_tests {
 mod tests {
     use super::build_node_admission_proof;
     use super::{
-        account_aggregation_response, account_enrollment_assemble_response, account_holder_consent_response,
+        account_aggregation_response, account_enrollment_assemble_response,
         account_enrollment_bundle_response, account_enrollment_invite_response,
-        allowed_methods_for_path, compute_accrual,
-        contribution_measurement, contribution_receipt_import, contribution_receipt_verify,
-        contribution_receipts_list,
-        contribution_settle,
-        load_contribution_cosign, load_contribution_receipts, load_or_create_account_root, now_unix, AccountRootState,
-        ContributionAccountingState, ContributionCoSignState, ContributionReceiptsState,
-        contribution_epochs, contribution_response_json, gossip_metrics_json, http_response, install_network_peer_admission, is_loopback_host,
-        local_peer_allowed, local_request_allowed, parse_http_content_length, parse_json_u16,
-        parse_json_u32, parse_network_founder_public_key, read_http_request_bounded,
-        refresh_network_control_once, site_path_matches, site_request_file_path,
-        spawn_headless_network_control_dispatcher, split_storage_quotas,
+        account_holder_consent_response, allowed_methods_for_path, compute_accrual,
+        contribution_epochs, contribution_measurement, contribution_receipt_import,
+        contribution_receipt_verify, contribution_receipts_list, contribution_response_json,
+        contribution_settle, gossip_metrics_json, http_response, install_network_peer_admission,
+        is_loopback_host, load_contribution_cosign, load_contribution_receipts,
+        load_or_create_account_root, local_peer_allowed, local_request_allowed, now_unix,
+        parse_http_content_length, parse_json_u16, parse_json_u32,
+        parse_network_founder_public_key, read_http_request_bounded, refresh_network_control_once,
+        site_path_matches, site_request_file_path, spawn_headless_network_control_dispatcher,
+        split_storage_quotas, AccountRootState, AccrualRates, ContributionAccountingState,
+        ContributionCoSignState, ContributionLedger, ContributionMeter, ContributionReceiptsState,
         HeadlessNetworkControlSync, HttpRequestError, NetworkControlState, NetworkControlSyncAcks,
-        AccrualRates, ContributionLedger, ContributionMeter, PolicyState, HTTP_BODY_LIMIT,
-        HTTP_HEADER_LIMIT, HTTP_MAX_HEADER_LINES,
+        PolicyState, HTTP_BODY_LIMIT, HTTP_HEADER_LIMIT, HTTP_MAX_HEADER_LINES,
         NETWORK_CONTROL_SYNC_STREAM,
     };
     use awep2p_core::identity::{AweSecret, Identity, Username};
@@ -15852,12 +15848,8 @@ mod tests {
         assert_eq!(measurement.bytes_served, Some(512));
         assert_eq!(measurement.uptime_seconds, Some(60));
         let preview = compute_accrual(&measurement, &AccrualRates::default());
-        let body = contribution_response_json(
-            "aa",
-            &measurement,
-            &preview,
-            &ContributionLedger::new(),
-        );
+        let body =
+            contribution_response_json("aa", &measurement, &preview, &ContributionLedger::new());
         assert_eq!(body["network"], "testnet");
         assert_eq!(body["payout_status"], "accrued_testnet_only_not_paid");
         assert_eq!(body["is_spendable_balance"], false);
@@ -15874,12 +15866,8 @@ mod tests {
         assert_eq!(measurement.stored_bytes_confirmed, None);
         let preview = compute_accrual(&measurement, &AccrualRates::default());
         assert!(preview.is_err());
-        let body = contribution_response_json(
-            "aa",
-            &measurement,
-            &preview,
-            &ContributionLedger::new(),
-        );
+        let body =
+            contribution_response_json("aa", &measurement, &preview, &ContributionLedger::new());
         assert!(body["accrual_preview"].is_null());
         assert!(body["accrual_preview_error"]
             .as_str()
@@ -15905,7 +15893,7 @@ mod tests {
         );
     }
 
-#[test]
+    #[test]
     fn contribution_cosign_intake_status_and_import_are_honest() {
         use awep2p_core::contribution_accounting::{ContributionMeasurement, GIB};
         use awep2p_core::contribution_receipt::{ContributionReceipt, VerifierKind};
@@ -15955,10 +15943,8 @@ mod tests {
         let body = serde_json::json!({ "request": request }).to_string();
         // Verifier node state: economy (enrollment book) + registry
         // where the verifier is founder of its own registry.
-        let (economy, _) =
-            crate::economy_api::load_or_create(&verifier, &dir.join("economy.json"));
-        let economy_state: crate::economy_api::EconomyState =
-            Arc::new(Mutex::new(economy));
+        let (economy, _) = crate::economy_api::load_or_create(&verifier, &dir.join("economy.json"));
+        let economy_state: crate::economy_api::EconomyState = Arc::new(Mutex::new(economy));
         let verifier_state: crate::economy_api::VerifierNetState = Arc::new(Mutex::new(
             awep2p_core::verifier_net::VerifierNet::new(&verifier, 0),
         ));
@@ -16025,14 +16011,11 @@ mod tests {
         let contributor_cosign: ContributionCoSignState =
             Arc::new(Mutex::new(Ok(Default::default())));
         let contributor_cosign_path = dir.join("contributor-cosign.json");
-        let contributor_registry: crate::economy_api::VerifierNetState =
-            Arc::new(Mutex::new(awep2p_core::verifier_net::VerifierNet::new(
-                &contributor,
-                0,
-            )));
+        let contributor_registry: crate::economy_api::VerifierNetState = Arc::new(Mutex::new(
+            awep2p_core::verifier_net::VerifierNet::new(&contributor, 0),
+        ));
         let import_body =
-            serde_json::json!({ "cosigned_receipt": co_signed["cosigned_receipt"] })
-                .to_string();
+            serde_json::json!({ "cosigned_receipt": co_signed["cosigned_receipt"] }).to_string();
         let (status, response) = super::contribution_cosign_import(
             &import_body,
             &contributor_cosign,
@@ -16190,8 +16173,7 @@ mod tests {
             Some("POST")
         );
         // Empty ledger: current epoch present as honest zero.
-        let empty: ContributionAccountingState =
-            Arc::new(Mutex::new(ContributionLedger::new()));
+        let empty: ContributionAccountingState = Arc::new(Mutex::new(ContributionLedger::new()));
         let (status, body) = contribution_epochs(&empty, 1_700_000_000);
         assert_eq!(status, "200 OK");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -16215,8 +16197,7 @@ mod tests {
             Arc::new(Mutex::new(ContributionLedger::new()));
         let receipts_state: ContributionReceiptsState =
             Arc::new(Mutex::new(load_contribution_receipts(&receipts_path)));
-        let cosign_state: ContributionCoSignState =
-            Arc::new(Mutex::new(Ok(Default::default())));
+        let cosign_state: ContributionCoSignState = Arc::new(Mutex::new(Ok(Default::default())));
         let verifier_state: crate::economy_api::VerifierNetState = Arc::new(Mutex::new(
             awep2p_core::verifier_net::VerifierNet::new(&identity, 0),
         ));
@@ -16232,7 +16213,8 @@ mod tests {
         );
         assert_eq!(status, "409 Conflict");
         assert!(body.contains("nothing to settle"));
-        let (status, body) = contribution_receipts_list(&receipts_state, &cosign_state, &verifier_state);
+        let (status, body) =
+            contribution_receipts_list(&receipts_state, &cosign_state, &verifier_state);
         assert_eq!(status, "200 OK");
         let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(listed["receipts_count"], 0);
@@ -16346,7 +16328,10 @@ mod tests {
             now_unix(),
             Some(verifier_state.lock().unwrap().registry()),
         );
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["valid"], false);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["valid"],
+            false
+        );
         let other = Identity::generate(Username::new("other-verifier").unwrap());
         let (_, body) = contribution_receipt_verify(
             &serde_json::json!({
@@ -16386,8 +16371,7 @@ mod tests {
             Arc::new(Mutex::new(ContributionLedger::new()));
         let receipts_state: ContributionReceiptsState =
             Arc::new(Mutex::new(load_contribution_receipts(&receipts_path)));
-        let cosign_state: ContributionCoSignState =
-            Arc::new(Mutex::new(Ok(Default::default())));
+        let cosign_state: ContributionCoSignState = Arc::new(Mutex::new(Ok(Default::default())));
         let verifier_state: crate::economy_api::VerifierNetState = Arc::new(Mutex::new(
             awep2p_core::verifier_net::VerifierNet::new(&identity, 0),
         ));
@@ -16439,7 +16423,10 @@ mod tests {
         assert_eq!(status, "400 Bad Request", "{body}");
         let rejected: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(rejected["network_verified"], false);
-        assert!(rejected["error"].as_str().unwrap().contains("not an approved"));
+        assert!(rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("not an approved"));
         let verify_body = serde_json::json!({
             "receipt": serde_json::to_value(&network_receipt).unwrap(),
             "trusted_verifier_public_key_hex": hex::encode(verifier.public.public_key),
@@ -16482,13 +16469,17 @@ mod tests {
             "network_verified_approved_verifier"
         );
 
-        let (status, body) = contribution_receipts_list(&receipts_state, &cosign_state, &verifier_state);
+        let (status, body) =
+            contribution_receipts_list(&receipts_state, &cosign_state, &verifier_state);
         assert_eq!(status, "200 OK");
         let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(listed["network_verified"], true);
         assert_eq!(listed["verifier_kind"], "network_enrolled");
         assert_eq!(listed["receipts"][0]["network_verified"], true);
-        assert_eq!(listed["receipts"][0]["network_verification_error"], serde_json::Value::Null);
+        assert_eq!(
+            listed["receipts"][0]["network_verification_error"],
+            serde_json::Value::Null
+        );
 
         let (status, body) = contribution_receipt_verify(
             &verify_body,
@@ -16749,10 +16740,8 @@ mod tests {
 
     #[test]
     fn account_root_persists_and_corrupt_file_fails_closed() {
-        let dir = std::env::temp_dir().join(format!(
-            "awenet-account-root-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("awenet-account-root-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("account-root.json");
@@ -16766,7 +16755,10 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         fs::write(&path, b"{not json").unwrap();
-        let err = match load_or_create_account_root(&path) { Ok(_) => panic!("corrupt root must fail"), Err(e) => e };
+        let err = match load_or_create_account_root(&path) {
+            Ok(_) => panic!("corrupt root must fail"),
+            Err(e) => e,
+        };
         assert!(err.contains("refusing to replace"), "{err}");
         // Corrupt file untouched: no silent re-mint.
         assert_eq!(fs::read(&path).unwrap(), b"{not json");
@@ -16799,8 +16791,7 @@ mod tests {
             create_enrollment_bundle, create_enrollment_invite,
         };
         use awep2p_core::peer_identity::{
-            base64url_nopad, build_announcement, identity_id_for, iso8601_utc,
-            ANNOUNCEMENT_NOTE,
+            base64url_nopad, build_announcement, identity_id_for, iso8601_utc, ANNOUNCEMENT_NOTE,
         };
         let now = 1_800_000_000;
         let root = Identity::generate(Username::new("account-root".to_string()).unwrap());
@@ -16884,8 +16875,7 @@ mod tests {
         assert_eq!(projects, vec!["AWENET", "AWEOS"]);
         // Invited side: an external root invites AWENET; this node
         // bundles with its covering announcement.
-        let external =
-            Identity::generate(Username::new("external-root".to_string()).unwrap());
+        let external = Identity::generate(Username::new("external-root".to_string()).unwrap());
         let ann = build_announcement(&node, &["storage"], now - 60, 3600).unwrap();
         let invite2 = create_enrollment_invite(&external, "AWENET", now, 1800).unwrap();
         let (status, body) = account_enrollment_bundle_response(
@@ -16906,8 +16896,7 @@ mod tests {
         );
         assert_eq!(status, "400 Bad Request");
         let mut forged = invite2.clone();
-        forged["signature"] =
-            serde_json::json!(base64url_nopad(&aweos.sign(b"forged")));
+        forged["signature"] = serde_json::json!(base64url_nopad(&aweos.sign(b"forged")));
         let (status, _) = account_enrollment_bundle_response(
             &node,
             &serde_json::json!({"invite": forged, "announcement": ann}),
@@ -16954,7 +16943,6 @@ mod tests {
             assert_eq!(allowed_methods_for_path(path), Some("POST"), "{path}");
         }
     }
-
 }
 
 #[cfg(test)]
@@ -17333,10 +17321,8 @@ mod site_cleanup_pending_tests {
     fn storage_manifest_export_is_real_bounded_and_honest() {
         use serde_json::json;
         use std::fs;
-        let dir = std::env::temp_dir().join(format!(
-            "awenet-manifest-export-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("awenet-manifest-export-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // Missing directory: honest empty export.
         let empty = super::storage_manifest_export(&dir);
@@ -17375,7 +17361,6 @@ mod site_cleanup_pending_tests {
         assert_eq!(export["manifests"][0]["placements_confirmed"], 1);
         let _ = fs::remove_dir_all(&dir);
     }
-
 }
 
 #[cfg(test)]
@@ -17738,13 +17723,21 @@ mod pending_bounds_tests {
         peers.insert("peer-a".to_string(), [1u8; 32]);
         peers.insert("peer-b".to_string(), [2u8; 32]);
         let nodes: Vec<String> = ["local", "peer-b", "peer-a", "peer-b", "ghost", "local"]
-            .iter().map(|n| n.to_string()).collect();
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
         let targets = super::manifest_replication_targets(&nodes, "local", &peers);
-        assert_eq!(targets, vec![("peer-b".to_string(), [2u8; 32]),
-                                  ("peer-a".to_string(), [1u8; 32])]);
+        assert_eq!(
+            targets,
+            vec![
+                ("peer-b".to_string(), [2u8; 32]),
+                ("peer-a".to_string(), [1u8; 32])
+            ]
+        );
         // Local-only plan: no targets, no invented replication.
-        assert!(super::manifest_replication_targets(
-            &["local".to_string()], "local", &peers).is_empty());
+        assert!(
+            super::manifest_replication_targets(&["local".to_string()], "local", &peers).is_empty()
+        );
     }
 
     #[test]
@@ -18057,7 +18050,6 @@ mod pending_bounds_tests {
         assert!(body.contains("ram_mb"));
     }
 
-
     #[test]
     fn random_object_id_is_prefixed_hex_or_none() {
         // Entropy failure yields None (callers 503), never a panic or a
@@ -18077,14 +18069,35 @@ mod allowed_methods_tests {
     #[test]
     fn known_routes_name_their_methods() {
         assert_eq!(allowed_methods_for_path("/api/connect"), Some("POST"));
-        assert_eq!(allowed_methods_for_path("/api/security/passkeys"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/identity/gossip/metrics"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/resources/limits"), Some("GET, POST"));
-        assert_eq!(allowed_methods_for_path("/api/network/topology"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/network/control"), Some("GET, POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/security/passkeys"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/identity/gossip/metrics"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/resources/limits"),
+            Some("GET, POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/network/topology"),
+            Some("GET")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/network/control"),
+            Some("GET, POST")
+        );
         assert_eq!(allowed_methods_for_path("/api/network/nat"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/network/nat/discover"), Some("POST"));
-        assert_eq!(allowed_methods_for_path("/api/network/nat/punch"), Some("POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/network/nat/discover"),
+            Some("POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/network/nat/punch"),
+            Some("POST")
+        );
     }
 
     #[test]
@@ -18095,7 +18108,10 @@ mod allowed_methods_tests {
             Some("GET, DELETE")
         );
         // Exact siblings win over the parameterized prefixes.
-        assert_eq!(allowed_methods_for_path("/api/users/register"), Some("POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/users/register"),
+            Some("POST")
+        );
         assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
     }
 
@@ -18134,10 +18150,7 @@ mod allowed_methods_tests {
         assert_eq!(allowed_methods_for_path("/api/sitesXYZ"), None);
         // The sites sibling was already excluded in dispatch;
         // lock its table answer to the same POST-only shape.
-        assert_eq!(
-            allowed_methods_for_path("/api/sites/publish"),
-            Some("POST")
-        );
+        assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
         assert!(!super::known_route_accepts_method(
             "GET",
             "/api/sites/publish"
@@ -18170,13 +18183,19 @@ mod allowed_methods_tests {
     #[test]
     fn options_on_known_routes_is_204_with_real_allow_and_no_body() {
         let response = String::from_utf8(super::options_response("/api/connect").unwrap()).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: POST\r\n"), "{response}");
         assert!(response.contains("\r\nContent-Length: 0\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n"), "{response}");
         let response =
             String::from_utf8(super::options_response("/api/sites/example.awe").unwrap()).unwrap();
-        assert!(response.contains("\r\nAllow: GET, DELETE\r\n"), "{response}");
+        assert!(
+            response.contains("\r\nAllow: GET, DELETE\r\n"),
+            "{response}"
+        );
         // Exact siblings keep their own methods, not the prefix's.
         let response =
             String::from_utf8(super::options_response("/api/users/register").unwrap()).unwrap();
@@ -18193,16 +18212,33 @@ mod allowed_methods_tests {
     #[test]
     fn static_and_unrestricted_routes_are_get_only() {
         for path in [
-            "/", "/index.html", "/style.css", "/app.js", "/vendor/qrcode.js",
-            "/api/node", "/api/policy", "/api/status", "/api/federation",
-            "/api/health", "/api/call/signals", "/api/groups", "/api/channels",
-            "/api/messenger", "/api/store/catalog", "/api/security",
-            "/api/storage/get", "/api/storage/health", "/api/storage",
+            "/",
+            "/index.html",
+            "/style.css",
+            "/app.js",
+            "/vendor/qrcode.js",
+            "/api/node",
+            "/api/policy",
+            "/api/status",
+            "/api/federation",
+            "/api/health",
+            "/api/call/signals",
+            "/api/groups",
+            "/api/channels",
+            "/api/messenger",
+            "/api/store/catalog",
+            "/api/security",
+            "/api/storage/get",
+            "/api/storage/health",
+            "/api/storage",
         ] {
             assert_eq!(allowed_methods_for_path(path), Some("GET"), "{path}");
         }
         let response = String::from_utf8(super::options_response("/").unwrap()).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n"), "{response}");
     }
@@ -18211,8 +18247,14 @@ mod allowed_methods_tests {
     fn economy_prefix_routes_name_their_real_methods() {
         assert_eq!(allowed_methods_for_path("/api/onecoin/price"), Some("GET"));
         assert_eq!(allowed_methods_for_path("/api/i18n/messages"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/awenetwork/tasks"), Some("GET, POST"));
-        assert_eq!(allowed_methods_for_path("/api/awenetwork/task/7"), Some("GET"));
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/tasks"),
+            Some("GET, POST")
+        );
+        assert_eq!(
+            allowed_methods_for_path("/api/awenetwork/task/7"),
+            Some("GET")
+        );
         assert_eq!(
             allowed_methods_for_path("/api/awenetwork/task/7/accept"),
             Some("POST")
@@ -18221,13 +18263,19 @@ mod allowed_methods_tests {
             allowed_methods_for_path("/api/founder/passkey/register/options"),
             Some("POST")
         );
-        assert_eq!(allowed_methods_for_path("/api/storefront/orders"), Some("GET, POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/storefront/orders"),
+            Some("GET, POST")
+        );
         assert_eq!(
             allowed_methods_for_path("/api/storefront/orders/3/confirm"),
             Some("POST")
         );
         assert_eq!(allowed_methods_for_path("/api/verifier/net"), Some("GET"));
-        assert_eq!(allowed_methods_for_path("/api/verifier/reports"), Some("POST"));
+        assert_eq!(
+            allowed_methods_for_path("/api/verifier/reports"),
+            Some("POST")
+        );
         // Prefix lookalikes and unknown economy paths stay unknown.
         assert_eq!(allowed_methods_for_path("/api/awenetworkXYZ"), None);
         assert_eq!(allowed_methods_for_path("/api/founder/nope"), None);
@@ -18249,7 +18297,10 @@ mod allowed_methods_tests {
         );
         let response =
             String::from_utf8(super::options_response("/api/onecoin/price/").unwrap()).unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
         // Non-canonical forms dispatch nowhere, so they earn no
         // Allow entry and OPTIONS falls through to the plain 404
@@ -18314,14 +18365,15 @@ mod allowed_methods_tests {
         // the POST-only exact sibling is never claimed by the
         // parameterized GET/DELETE domain route.
         assert!(!super::is_site_domain_path("/api/sites/publish"));
-        assert_eq!(
-            allowed_methods_for_path("/api/sites/publish"),
-            Some("POST")
-        );
+        assert_eq!(allowed_methods_for_path("/api/sites/publish"), Some("POST"));
         // Real domains keep their existing shape, empty suffix
         // and trailing-slash publish form included, and prefix
         // lookalikes without the slash stay unknown routes.
-        for path in ["/api/sites/example.awe", "/api/sites/", "/api/sites/publish/"] {
+        for path in [
+            "/api/sites/example.awe",
+            "/api/sites/",
+            "/api/sites/publish/",
+        ] {
             assert!(super::is_site_domain_path(path), "{path}");
             assert_eq!(
                 allowed_methods_for_path(path),
@@ -18357,10 +18409,7 @@ mod allowed_methods_tests {
             "/api/storefront/products/3/update/",
             "/api/storefront/products/3/deactivate",
         ] {
-            assert!(
-                super::is_storefront_product_mutation_path(path),
-                "{path}"
-            );
+            assert!(super::is_storefront_product_mutation_path(path), "{path}");
         }
         // Lookalike siblings glued to the prefix, read-only
         // shapes, and unknown subpaths announce nothing: the
@@ -18382,10 +18431,7 @@ mod allowed_methods_tests {
             "/api/storefront/products/3/update/extra",
             "/api/storefront/orders",
         ] {
-            assert!(
-                !super::is_storefront_product_mutation_path(path),
-                "{path}"
-            );
+            assert!(!super::is_storefront_product_mutation_path(path), "{path}");
         }
     }
 
@@ -18398,11 +18444,17 @@ mod allowed_methods_tests {
             Some("POST"),
         );
         let stripped = String::from_utf8(super::strip_http_body(full)).unwrap();
-        assert!(stripped.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"), "{stripped}");
+        assert!(
+            stripped.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+            "{stripped}"
+        );
         assert!(stripped.contains("\r\nAllow: POST\r\n"), "{stripped}");
         // Content-Length still names the GET body's length (16),
         // even though no body bytes follow the header terminator.
-        assert!(stripped.contains("\r\nContent-Length: 16\r\n"), "{stripped}");
+        assert!(
+            stripped.contains("\r\nContent-Length: 16\r\n"),
+            "{stripped}"
+        );
         assert!(stripped.ends_with("\r\n\r\n"), "{stripped}");
         assert!(!stripped.contains("allow"), "{stripped}");
     }
@@ -18427,10 +18479,14 @@ mod allowed_methods_tests {
         ] {
             assert_eq!(allowed_methods_for_path(&path), Some("GET"), "{path}");
         }
-        let response =
-            String::from_utf8(super::options_response(&format!("/site/{site}/index.html")).unwrap())
-                .unwrap();
-        assert!(response.starts_with("HTTP/1.1 204 No Content\r\n"), "{response}");
+        let response = String::from_utf8(
+            super::options_response(&format!("/site/{site}/index.html")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 204 No Content\r\n"),
+            "{response}"
+        );
         assert!(response.contains("\r\nAllow: GET\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n"), "{response}");
         // The 405 for a wrong method names GET in both the header
@@ -18518,7 +18574,6 @@ mod allowed_methods_tests {
             assert_eq!(allowed_methods_for_path(path), None, "{path}");
         }
     }
-
 }
 
 #[cfg(test)]

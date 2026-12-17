@@ -12,9 +12,9 @@ use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
-use zeroize::Zeroizing;
 use std::collections::BTreeMap;
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Contact {
@@ -573,7 +573,6 @@ impl RelayRoute {
     }
 }
 
-
 /// Forward-secrecy prekeys (`awe.messenger.prekeys.v1`), X3DH-lite.
 ///
 /// The identity-sealed DM above has no forward secrecy against later
@@ -773,12 +772,7 @@ fn prekey_signing_bytes(sealed: &PrekeySealedMessage, timestamp: u64, payload: &
     bytes.extend_from_slice(&sealed.recipient);
     bytes.extend_from_slice(&sealed.ephemeral_public);
     bytes.extend_from_slice(&sealed.signed_prekey_id.to_be_bytes());
-    bytes.extend_from_slice(
-        &sealed
-            .one_time_prekey_id
-            .unwrap_or(u32::MAX)
-            .to_be_bytes(),
-    );
+    bytes.extend_from_slice(&sealed.one_time_prekey_id.unwrap_or(u32::MAX).to_be_bytes());
     bytes.extend_from_slice(&sealed.nonce);
     bytes.extend_from_slice(&timestamp.to_be_bytes());
     bytes.extend_from_slice(payload);
@@ -1152,9 +1146,7 @@ pub struct GroupReceiverState {
 impl GroupReceiverState {
     /// Accept a distribution only if the sender key derives the claimed
     /// sender id and the identity signature covers the chain key.
-    pub fn from_distribution(
-        dist: &GroupSenderKeyDistribution,
-    ) -> Result<Self, MessengerError> {
+    pub fn from_distribution(dist: &GroupSenderKeyDistribution) -> Result<Self, MessengerError> {
         if AweId::from_public_key(&dist.sender_public_key).as_bytes() != &dist.sender {
             return Err(MessengerError::KeyMaterial);
         }
@@ -1524,8 +1516,7 @@ mod tests {
         assert!(seal_message_prekey(&alice, &empty_bundle, b"hi", 3, true).is_err());
         // Signed-prekey-only seal still works when explicitly allowed,
         // and dies after rotation (forward secrecy on rotation).
-        let sealed2 =
-            seal_message_prekey(&alice, &empty_bundle, b"signed only", 4, false).unwrap();
+        let sealed2 = seal_message_prekey(&alice, &empty_bundle, b"signed only", 4, false).unwrap();
         assert!(sealed2.one_time_prekey_id.is_none());
         empty_store.rotate_signed_prekey();
         assert!(open_message_prekey(&bob, &mut empty_store, &sealed2).is_err());
@@ -1542,8 +1533,7 @@ mod tests {
         let bob = Identity::generate(Username::new("bob").unwrap());
         let carol = Identity::generate(Username::new("carol").unwrap());
         let group_id = [9u8; 32];
-        let mut sender =
-            GroupSenderState::new(group_id, *alice.public.awe_id.as_bytes(), 1);
+        let mut sender = GroupSenderState::new(group_id, *alice.public.awe_id.as_bytes(), 1);
         let dist = sender.distribution(&alice);
         // Distribution only travels sealed to members; relay sees the
         // sealed DM ciphertext, not the chain key.
@@ -1556,9 +1546,7 @@ mod tests {
         )
         .unwrap();
         let wire = serde_json::to_vec(&sealed_dist).unwrap();
-        assert!(!wire
-            .windows(32)
-            .any(|w| w == dist.chain_key.as_slice()));
+        assert!(!wire.windows(32).any(|w| w == dist.chain_key.as_slice()));
         let opened_dist = open_message(&bob, &sealed_dist).unwrap();
         let dist: GroupSenderKeyDistribution =
             serde_json::from_slice(&opened_dist.payload).unwrap();
@@ -1644,5 +1632,4 @@ mod tests {
         assert_eq!(bob_rx.decrypt(&sealed).unwrap().payload, b"after removal");
         assert!(carol_rx.decrypt(&sealed).is_err());
     }
-
 }

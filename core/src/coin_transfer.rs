@@ -233,8 +233,8 @@ impl TransferReceipt {
         if now_unix > self.expires_at_unix || self.expires_at_unix <= self.issued_at_unix {
             return Err(TransferVerifyError::Expired);
         }
-        let sender_key = decode_key(&self.from_public_key)
-            .ok_or(TransferVerifyError::BadSignature)?;
+        let sender_key =
+            decode_key(&self.from_public_key).ok_or(TransferVerifyError::BadSignature)?;
         if AweId::from_public_key(&sender_key).to_hex() != self.from_wallet {
             return Err(TransferVerifyError::SenderIdMismatch);
         }
@@ -398,8 +398,7 @@ impl TransferLedger {
             network: NETWORK_LABEL.to_string(),
             payout_status: TRANSFER_STATUS.to_string(),
             is_spendable_balance: false,
-            sender_available_after_atoms: balance.available_testnet_atoms
-                - amount_testnet_atoms,
+            sender_available_after_atoms: balance.available_testnet_atoms - amount_testnet_atoms,
             issued_at_unix,
             expires_at_unix: issued_at_unix.saturating_add(TRANSFER_TTL_SECS),
             signature: String::new(),
@@ -491,9 +490,7 @@ mod tests {
         bob_ledger
             .import(receipt.clone(), &bob.public.awe_id.to_hex(), 1_000)
             .unwrap();
-        let bob_balance = bob_ledger
-            .balance(&bob.public.awe_id.to_hex(), 0)
-            .unwrap();
+        let bob_balance = bob_ledger.balance(&bob.public.awe_id.to_hex(), 0).unwrap();
         assert_eq!(bob_balance.received_testnet_atoms, 400);
         assert_eq!(bob_balance.available_testnet_atoms, 400);
         // Bob can forward what he received; no accrual needed and
@@ -524,7 +521,15 @@ mod tests {
         );
         send_ok(&mut ledger, &alice, &bob, 900, "k2", 1_000);
         assert_eq!(
-            ledger.send(&alice, &bob.public.awe_id.to_hex(), 101, "k3", "", 1_000, 1_000),
+            ledger.send(
+                &alice,
+                &bob.public.awe_id.to_hex(),
+                101,
+                "k3",
+                "",
+                1_000,
+                1_000
+            ),
             Err(TransferError::InsufficientBalance {
                 available: 100,
                 requested: 101
@@ -555,7 +560,15 @@ mod tests {
             Err(TransferError::InvalidRecipient)
         );
         assert_eq!(
-            ledger.send(&alice, &alice.public.awe_id.to_hex(), 1, "k", "", 1_000, 1_000),
+            ledger.send(
+                &alice,
+                &alice.public.awe_id.to_hex(),
+                1,
+                "k",
+                "",
+                1_000,
+                1_000
+            ),
             Err(TransferError::SelfTransfer)
         );
         assert_eq!(
@@ -593,7 +606,15 @@ mod tests {
         assert_eq!(ledger.receipts().len(), 1);
         // Same key, different terms: conflict, nothing recorded.
         assert_eq!(
-            ledger.send(&alice, &bob.public.awe_id.to_hex(), 999, "pay-1", "test", 1_000, 2_000),
+            ledger.send(
+                &alice,
+                &bob.public.awe_id.to_hex(),
+                999,
+                "pay-1",
+                "test",
+                1_000,
+                2_000
+            ),
             Err(TransferError::IdempotencyConflict)
         );
         assert_eq!(ledger.receipts().len(), 1);
@@ -650,9 +671,7 @@ mod tests {
                 &bob.public.awe_id.to_hex(),
                 1_000 + TRANSFER_TTL_SECS + 1
             ),
-            Err(TransferError::InvalidReceipt(
-                TransferVerifyError::Expired
-            ))
+            Err(TransferError::InvalidReceipt(TransferVerifyError::Expired))
         );
     }
 

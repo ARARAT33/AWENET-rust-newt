@@ -81,11 +81,11 @@ impl ContributionMeasurement {
         if period_secs > MAX_PERIOD_SECS {
             return Err(ContributionAccountingError::PeriodTooLong);
         }
-        let stored = self
-            .stored_bytes_confirmed
-            .ok_or(ContributionAccountingError::MissingMeasurement(
-                "stored_bytes_confirmed",
-            ))?;
+        let stored =
+            self.stored_bytes_confirmed
+                .ok_or(ContributionAccountingError::MissingMeasurement(
+                    "stored_bytes_confirmed",
+                ))?;
         let served = self
             .bytes_served
             .ok_or(ContributionAccountingError::MissingMeasurement(
@@ -160,12 +160,9 @@ pub fn compute_accrual(
             .checked_mul(period_secs as u128)
             .and_then(|v| v.checked_mul(rates.atoms_per_storage_gib_hour)),
     )? / (GIB * 3600);
-    let bandwidth_atoms = checked(
-        (served as u128).checked_mul(rates.atoms_per_bandwidth_gib),
-    )? / GIB;
-    let uptime_atoms = checked(
-        (uptime as u128).checked_mul(rates.atoms_per_uptime_hour),
-    )? / 3600;
+    let bandwidth_atoms =
+        checked((served as u128).checked_mul(rates.atoms_per_bandwidth_gib))? / GIB;
+    let uptime_atoms = checked((uptime as u128).checked_mul(rates.atoms_per_uptime_hour))? / 3600;
     let total_atoms = checked(
         storage_atoms
             .checked_add(bandwidth_atoms)
@@ -271,8 +268,8 @@ impl ContributionLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::Username;
     use crate::identity::Identity;
+    use crate::identity::Username;
 
     fn node() -> Identity {
         Identity::generate(Username::new("contributor").unwrap())

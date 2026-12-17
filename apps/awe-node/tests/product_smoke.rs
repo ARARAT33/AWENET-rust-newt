@@ -1751,9 +1751,7 @@ fn three_node_product_smoke() {
         let bundle_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let prekeys = get("127.0.0.1:46201", "/api/messenger/prekeys");
-            if prekeys.contains(&node2_id)
-                && prekeys.contains(r#""peer_bundles_known":1"#)
-            {
+            if prekeys.contains(&node2_id) && prekeys.contains(r#""peer_bundles_known":1"#) {
                 break;
             }
             if Instant::now() >= bundle_deadline {
@@ -4151,7 +4149,11 @@ fn three_node_remote_only_storage_recovery() {
         for peer in [1usize, 2] {
             for hash in &shard_hashes {
                 assert!(
-                    dirs[peer].join("storage").join("objects").join(hash).is_file(),
+                    dirs[peer]
+                        .join("storage")
+                        .join("objects")
+                        .join(hash)
+                        .is_file(),
                     "node{} must durably hold shard {hash}",
                     peer + 1
                 );
@@ -4361,8 +4363,7 @@ fn manifest_replication_ack_round_trip() {
         );
         let imported = fs::read(&peer_manifest).expect("read imported manifest");
 
-        let replicate_body =
-            format!(r#"{{"recipient":"{peer_id}","file_id":"{file_id}"}}"#);
+        let replicate_body = format!(r#"{{"recipient":"{peer_id}","file_id":"{file_id}"}}"#);
         let first: serde_json::Value = serde_json::from_str(&post(
             &ui(0),
             "/api/storage/manifests/replicate",
@@ -4371,7 +4372,8 @@ fn manifest_replication_ack_round_trip() {
         .expect("replicate JSON");
         assert_eq!(first["status"], "sent", "first replicate: {first}");
         assert_eq!(
-            first["confirmed"], true,
+            first["confirmed"],
+            true,
             "first replicate must be ACK-confirmed: {first}\n--- node2 log ---\n{}",
             node_log_tail(&node_logs[1], 600)
         );
@@ -4444,12 +4446,9 @@ fn identity_peers_registry_persists_across_connections() {
             .as_str()
             .expect("announcement identityId")
             .to_string();
-        let recorded: serde_json::Value = serde_json::from_str(&post(
-            &ui,
-            "/api/identity/announcement",
-            &announcement,
-        ))
-        .expect("record JSON");
+        let recorded: serde_json::Value =
+            serde_json::from_str(&post(&ui, "/api/identity/announcement", &announcement))
+                .expect("record JSON");
         assert_eq!(recorded["status"], "recorded", "record: {recorded}");
 
         // Two separate connections must both see the recorded peer, with
@@ -4545,8 +4544,7 @@ fn identity_peers_registry_persists_across_connections() {
         // the recorded copy of itself), every entry
         // local-unapproved, relayable verbatim into sync.
         let export_body = get(&ui, "/api/identity/peers/export");
-        let export: serde_json::Value =
-            serde_json::from_str(&export_body).expect("export JSON");
+        let export: serde_json::Value = serde_json::from_str(&export_body).expect("export JSON");
         let export_obj = export.as_object().expect("export object");
         assert_eq!(
             export_obj.keys().collect::<Vec<_>>(),
@@ -4565,12 +4563,9 @@ fn identity_peers_registry_persists_across_connections() {
                 .is_some_and(|sig| !sig.is_empty()),
             "exported announcement must carry its signature: {export}"
         );
-        let relayed_sync: serde_json::Value = serde_json::from_str(&post(
-            &ui,
-            "/api/identity/peers/sync",
-            &export_body,
-        ))
-        .expect("relayed export sync JSON");
+        let relayed_sync: serde_json::Value =
+            serde_json::from_str(&post(&ui, "/api/identity/peers/sync", &export_body))
+                .expect("relayed export sync JSON");
         assert_eq!(relayed_sync["status"], "synced", "sync: {relayed_sync}");
         assert_eq!(
             relayed_sync["recorded"].as_array().map(Vec::len),
@@ -4600,9 +4595,7 @@ fn identity_peers_registry_persists_across_connections() {
         ] {
             let bad = request_raw(
                 &ui,
-                &format!(
-                    "GET {bad_path} HTTP/1.1\r\nHost: {ui}\r\nConnection: close\r\n\r\n"
-                ),
+                &format!("GET {bad_path} HTTP/1.1\r\nHost: {ui}\r\nConnection: close\r\n\r\n"),
             );
             assert!(
                 bad.starts_with("HTTP/1.1 400 Bad Request"),
@@ -4677,8 +4670,7 @@ fn two_node_gossip_relay_over_stream_206() {
         // Neither registry knows anyone before connecting.
         for index in 0..2 {
             let peers: serde_json::Value =
-                serde_json::from_str(&get(&ui(index), "/api/identity/peers"))
-                    .expect("peers JSON");
+                serde_json::from_str(&get(&ui(index), "/api/identity/peers")).expect("peers JSON");
             assert_eq!(
                 peers["peers"].as_array().map(Vec::len),
                 Some(0),
@@ -4799,7 +4791,9 @@ fn two_node_gossip_relay_over_stream_206() {
             assert!(raw.contains(allow), "405 must name {allow}: {raw}");
             let header = format!(
                 "\r\nAllow: {}\r\n",
-                allow.trim_start_matches(r#""allow":""#).trim_end_matches('"')
+                allow
+                    .trim_start_matches(r#""allow":""#)
+                    .trim_end_matches('"')
             );
             assert!(raw.contains(&header), "405 must carry {header:?}: {raw}");
         }
@@ -4815,7 +4809,10 @@ fn two_node_gossip_relay_over_stream_206() {
             raw.starts_with("HTTP/1.1 404 Not Found"),
             "unknown path must stay 404: {raw}"
         );
-        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+        assert!(
+            !raw.contains("\r\nAllow:"),
+            "404 must not carry Allow: {raw}"
+        );
 
         // OPTIONS on known API routes is a 204 naming the real
         // allowed methods, with no body; unknown paths stay 404.
@@ -4841,7 +4838,10 @@ fn two_node_gossip_relay_over_stream_206() {
                 "{request_line} must return 204: {raw}"
             );
             let header = format!("\r\nAllow: {allow}\r\n");
-            assert!(raw.contains(&header), "{request_line} must carry {header:?}: {raw}");
+            assert!(
+                raw.contains(&header),
+                "{request_line} must carry {header:?}: {raw}"
+            );
             assert!(
                 raw.ends_with("\r\n\r\n"),
                 "{request_line} must not carry a body: {raw:?}"
@@ -4858,7 +4858,10 @@ fn two_node_gossip_relay_over_stream_206() {
             raw.starts_with("HTTP/1.1 404 Not Found"),
             "OPTIONS on unknown path must stay 404: {raw}"
         );
-        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+        assert!(
+            !raw.contains("\r\nAllow:"),
+            "404 must not carry Allow: {raw}"
+        );
         let raw = request_raw(
             &ui(0),
             &format!(
@@ -4870,7 +4873,10 @@ fn two_node_gossip_relay_over_stream_206() {
             raw.starts_with("HTTP/1.1 404 Not Found"),
             "OPTIONS on unknown economy path must stay 404: {raw}"
         );
-        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+        assert!(
+            !raw.contains("\r\nAllow:"),
+            "404 must not carry Allow: {raw}"
+        );
 
         // Economy path forms agree across methods: the trailing
         // slash the handler accepts runs for GET (not a 405 whose
@@ -5038,7 +5044,10 @@ fn two_node_gossip_relay_over_stream_206() {
         for (request_line, host) in [
             (format!("POST /site/{site_id}/index.html"), ui(0)),
             (format!("DELETE /site/{site_id}/index.html"), ui(0)),
-            (format!("POST /site/{site_id}/index.html"), site_host.clone()),
+            (
+                format!("POST /site/{site_id}/index.html"),
+                site_host.clone(),
+            ),
             ("POST /random-asset.js".to_string(), site_host.clone()),
         ] {
             let raw = request_raw(
@@ -5062,7 +5071,10 @@ fn two_node_gossip_relay_over_stream_206() {
         }
         for (request_line, host) in [
             (format!("OPTIONS /site/{site_id}/index.html"), ui(0)),
-            (format!("OPTIONS /site/{site_id}/index.html"), site_host.clone()),
+            (
+                format!("OPTIONS /site/{site_id}/index.html"),
+                site_host.clone(),
+            ),
             // Root-relative asset on the site origin: not in the
             // main static table, still answered honestly.
             ("OPTIONS /random-asset.js".to_string(), site_host.clone()),
@@ -5146,7 +5158,10 @@ fn two_node_gossip_relay_over_stream_206() {
             raw.starts_with("HTTP/1.1 400 Bad Request"),
             "malformed site id must stay 400: {raw}"
         );
-        assert!(!raw.contains("\r\nAllow:"), "400 must not carry Allow: {raw}");
+        assert!(
+            !raw.contains("\r\nAllow:"),
+            "400 must not carry Allow: {raw}"
+        );
         let raw = request_raw(
             &ui(0),
             &format!(
@@ -5158,11 +5173,13 @@ fn two_node_gossip_relay_over_stream_206() {
             raw.starts_with("HTTP/1.1 404 Not Found"),
             "unknown path must stay 404: {raw}"
         );
-        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+        assert!(
+            !raw.contains("\r\nAllow:"),
+            "404 must not carry Allow: {raw}"
+        );
 
         // Record a third party's announcement on node 1 only.
-        let third =
-            Identity::from_secret(Username::new("gossip-third-party").unwrap(), [42u8; 32]);
+        let third = Identity::from_secret(Username::new("gossip-third-party").unwrap(), [42u8; 32]);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock")
@@ -5199,8 +5216,7 @@ fn two_node_gossip_relay_over_stream_206() {
 
         let peer_ids = |index: usize| -> Vec<String> {
             let peers: serde_json::Value =
-                serde_json::from_str(&get(&ui(index), "/api/identity/peers"))
-                    .expect("peers JSON");
+                serde_json::from_str(&get(&ui(index), "/api/identity/peers")).expect("peers JSON");
             peers["peers"]
                 .as_array()
                 .expect("peers array")
@@ -5357,7 +5373,8 @@ fn live_node_account_endpoints_smoke() {
         );
         assert!(raw.starts_with("HTTP/1.1 200"), "aggregation: {raw}");
         let manifest: serde_json::Value =
-            serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or("")).expect("manifest json");
+            serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or(""))
+                .expect("manifest json");
         assert_eq!(manifest["status"], "linked-local-only", "{manifest}");
         assert!(manifest.get("holderConsent").is_none(), "{manifest}");
         let projects: Vec<&str> = manifest["enrollments"]
@@ -5374,7 +5391,10 @@ fn live_node_account_endpoints_smoke() {
             "/api/account/enrollment/invite",
             r#"{"project":"AWEOS"}"#,
         );
-        assert!(invite_raw.starts_with("HTTP/1.1 200"), "invite: {invite_raw}");
+        assert!(
+            invite_raw.starts_with("HTTP/1.1 200"),
+            "invite: {invite_raw}"
+        );
         let bad_raw = post_raw(
             &addr,
             "/api/account/enrollment/invite",
@@ -5386,11 +5406,13 @@ fn live_node_account_endpoints_smoke() {
         // consent refused.
         let consent_body = serde_json::json!({ "manifest": manifest }).to_string();
         let consent_raw = post_raw(&addr, "/api/account/holder-consent", &consent_body);
-        assert!(consent_raw.starts_with("HTTP/1.1 200"), "consent: {consent_raw}");
-        let approved: serde_json::Value = serde_json::from_str(
-            consent_raw.split("\r\n\r\n").nth(1).unwrap_or(""),
-        )
-        .expect("approved json");
+        assert!(
+            consent_raw.starts_with("HTTP/1.1 200"),
+            "consent: {consent_raw}"
+        );
+        let approved: serde_json::Value =
+            serde_json::from_str(consent_raw.split("\r\n\r\n").nth(1).unwrap_or(""))
+                .expect("approved json");
         assert_eq!(
             approved["holderConsent"]["status"], "holder-approved-local-only",
             "{approved}"

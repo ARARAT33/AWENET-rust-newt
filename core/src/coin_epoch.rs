@@ -213,8 +213,9 @@ pub fn epoch_totals(entries: &[AccrualEntry], now_unix: u64) -> Vec<EpochTotals>
         totals.measured_uptime_seconds_total = totals
             .measured_uptime_seconds_total
             .saturating_add(entry.uptime_seconds);
-        totals.stored_bytes_confirmed_max =
-            totals.stored_bytes_confirmed_max.max(entry.stored_bytes_confirmed);
+        totals.stored_bytes_confirmed_max = totals
+            .stored_bytes_confirmed_max
+            .max(entry.stored_bytes_confirmed);
     }
     by_epoch.into_values().collect()
 }
@@ -502,10 +503,7 @@ mod tests {
         );
         // Breakdown plumbing: component sums survive aggregation.
         let dec = report.epochs.iter().find(|e| e.epoch == "2023-12").unwrap();
-        assert_eq!(
-            dec.bandwidth_atoms,
-            entries[1].breakdown.bandwidth_atoms
-        );
+        assert_eq!(dec.bandwidth_atoms, entries[1].breakdown.bandwidth_atoms);
         let _ = AccrualBreakdown::default();
     }
 }

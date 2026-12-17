@@ -27,8 +27,7 @@ fn main() {
         .duration_since(UNIX_EPOCH)
         .expect("system clock before epoch")
         .as_secs() as i64;
-    let account_root =
-        Identity::generate(Username::new("account-root".to_string()).unwrap());
+    let account_root = Identity::generate(Username::new("account-root".to_string()).unwrap());
     let peer = Identity::generate(Username::new("awenet-peer".to_string()).unwrap());
     let aweos = Identity::generate(Username::new("aweos-device".to_string()).unwrap());
 

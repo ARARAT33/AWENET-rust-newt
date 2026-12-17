@@ -610,11 +610,7 @@ pub fn product_catalog() -> Catalog {
         "Պատվերներն անհասանելի են՝ {message}",
     );
     c.add("mkt_tab_network", "Network", "Ցանց");
-    c.add(
-        "mkt_network_title",
-        "Network catalog",
-        "Ցանցային կատալոգ",
-    );
+    c.add("mkt_network_title", "Network catalog", "Ցանցային կատալոգ");
     c.add(
         "mkt_network_notice",
         "Listings other nodes announced over the marketplace sync stream, priced in testnet ONECOIN. Discovery only: a listing points at the seller's node, it is not an order route, and cross-node order execution is not implemented yet — purchases settle on the seller's own ledger.",
@@ -667,7 +663,11 @@ pub fn product_catalog() -> Catalog {
         "Prekey bundle unavailable (node not connected?): {message}",
         "Prekey bundle-ն անհասանելի է (հանգույցը միացած չէ՞)՝ {message}",
     );
-    c.add("pk_bundle_owner", "Bundle owner (AWE ID)", "Bundle-ի տերը (AWE ID)");
+    c.add(
+        "pk_bundle_owner",
+        "Bundle owner (AWE ID)",
+        "Bundle-ի տերը (AWE ID)",
+    );
     c.add("pk_bundle_signed_id", "Signed prekey", "Ստորագրված prekey");
     c.add(
         "pk_bundle_one_time",
@@ -675,7 +675,11 @@ pub fn product_catalog() -> Catalog {
         "Միանգամյա prekey-ներ bundle-ում",
     );
     c.add("pk_bundle_low", "LOW — replenish", "ՔԻՉ Է — համալրիր");
-    c.add("pk_bundle_published", "Bundle published", "Bundle-ը հրապարակվել է");
+    c.add(
+        "pk_bundle_published",
+        "Bundle published",
+        "Bundle-ը հրապարակվել է",
+    );
     c.add(
         "pk_bundle_peers",
         "Peer bundles known",
@@ -697,7 +701,11 @@ pub fn product_catalog() -> Catalog {
         "Import a peer bundle (paste its JSON):",
         "Ներմուծիր հասակակցի bundle-ը (տեղադրիր նրա JSON-ը)՝",
     );
-    c.add("pk_bundle_import_btn", "Import bundle", "Ներմուծել bundle-ը");
+    c.add(
+        "pk_bundle_import_btn",
+        "Import bundle",
+        "Ներմուծել bundle-ը",
+    );
     c.add("pk_bundle_refresh", "Refresh", "Թարմացնել");
     c.add(
         "pk_bundle_import_ok",
@@ -721,16 +729,28 @@ pub fn product_catalog() -> Catalog {
         "Asks this node (POST /api/resources/admit) whether a hypothetical remote request fits the owner caps above. This is a decision check only — nothing is reserved, admitted or started, and no task runs because of it.",
         "Հարցնում է այս հանգույցին (POST /api/resources/admit), թե արդյոք ենթադրյալ հեռակա հարցումը տեղավորվում է վերևի տիրոջ սահմաններում։ Սա միայն որոշման ստուգում է՝ ոչինչ չի ամրագրվում, չի ընդունվում և չի սկսվում, և ոչ մի առաջադրանք չի գործարկվում սրա պատճառով։",
     );
-    c.add("ra_cpu", "Requested CPU (% of one core)", "Հարցվող CPU (% մեկ միջուկից)");
+    c.add(
+        "ra_cpu",
+        "Requested CPU (% of one core)",
+        "Հարցվող CPU (% մեկ միջուկից)",
+    );
     c.add("ra_ram", "Requested RAM (MiB)", "Հարցվող RAM (MiB)");
-    c.add("ra_storage", "Requested storage (MiB)", "Հարցվող պահեստ (MiB)");
+    c.add(
+        "ra_storage",
+        "Requested storage (MiB)",
+        "Հարցվող պահեստ (MiB)",
+    );
     c.add(
         "ra_bandwidth",
         "Requested bandwidth (kbit/s)",
         "Հարցվող թողունակություն (կբիթ/վ)",
     );
     c.add("ra_check", "Check admission", "Ստուգել ընդունումը");
-    c.add("ra_checking", "Checking with the node…", "Ստուգվում է հանգույցի հետ…");
+    c.add(
+        "ra_checking",
+        "Checking with the node…",
+        "Ստուգվում է հանգույցի հետ…",
+    );
     c.add(
         "ra_idle",
         "No check run yet. Enter a hypothetical request and press Check admission; the node's real decision will appear here.",
@@ -766,7 +786,11 @@ pub fn product_catalog() -> Catalog {
         "Admission check failed (node not connected?): {message}. No decision is claimed.",
         "Ընդունման ստուգումը ձախողվեց (հանգույցը միացած չէ՞)՝ {message}։ Որոշում չի պնդվում։",
     );
-    c.add("ra_invalid", "Not checked: {message}", "Չի ստուգվել՝ {message}");
+    c.add(
+        "ra_invalid",
+        "Not checked: {message}",
+        "Չի ստուգվել՝ {message}",
+    );
 
     // --- Registered users (read-only registry view) ------------------------
     c.add("ur_title", "Registered users", "Գրանցված օգտատերեր");
@@ -786,12 +810,12 @@ pub fn product_catalog() -> Catalog {
         "Active / suspended",
         "Ակտիվ / կասեցված",
     );
-    c.add("ur_sequence", "Registry sequence", "Ռեեստրի հաջորդականություն");
     c.add(
-        "ur_registered",
-        "registered {date}",
-        "գրանցվել է {date}",
+        "ur_sequence",
+        "Registry sequence",
+        "Ռեեստրի հաջորդականություն",
     );
+    c.add("ur_registered", "registered {date}", "գրանցվել է {date}");
     c.add(
         "ur_notice",
         "Live founder-authoritative registry from GET /api/users, read-only here. A listed account is registered only — it does not mean the user is online or authenticated to this node, and viewing this panel registers or changes nothing.",
@@ -1459,11 +1483,7 @@ pub fn product_catalog() -> Catalog {
         "Estimated tier: {tier}. Illustrative reward: {amount} ONECOIN/month. Final reward requires signed usage receipts.",
         "Գնահատված մակարդակ՝ {tier}: Օրինակելի պարգև՝ {amount} ONECOIN/ամիս: Վերջնական պարգևը պահանջում է ստորագրված օգտագործման անդորագրեր:",
     );
-    c.add(
-        "oc_account_title",
-        "33ID one account",
-        "33ID մեկ հաշիվ",
-    );
+    c.add("oc_account_title", "33ID one account", "33ID մեկ հաշիվ");
     c.add(
         "oc_account_notice",
         "One account for all AWE programs. This node enrolls AWENET under your local account root; other programs appear only after their own keys consent. Linked-local-only: not approved, not authentication.",
@@ -1483,7 +1503,11 @@ pub fn product_catalog() -> Catalog {
     c.add("oc_account_status", "Status", "Կարգավիճակ");
     c.add("oc_account_enrolled", "Enrolled", "Գրանցված");
     c.add("oc_account_missing", "Not enrolled yet", "Դեռ գրանցված չէ");
-    c.add("oc_account_expires", "Manifest expires", "Մանիֆեստը լրանում է");
+    c.add(
+        "oc_account_expires",
+        "Manifest expires",
+        "Մանիֆեստը լրանում է",
+    );
     c.add("oc_account_unknown", "unknown", "անհայտ");
     c.add(
         "oc_enroll_title",
@@ -1495,11 +1519,7 @@ pub fn product_catalog() -> Catalog {
         "Invite another AWE program to link under this account: create an invite, give it to that program, paste its signed bundle back, then countersign. To consent here instead, first fetch this node's announcement, then paste the other program's invite and create the bundle. Linked-local-only: not approval, not authentication.",
         "Հրավիրեք մեկ այլ AWE ծրագիր կապվել այս հաշվի տակ. ստեղծեք հրավեր, տվեք այն այդ ծրագրին, տեղադրեք նրա ստորագրված փաթեթը և համաստորագրեք: Այստեղ համաձայնելու համար նախ ստացեք այս հանգույցի հայտարարությունը, ապա տեղադրեք մյուս ծրագրի հրավերը և ստեղծեք փաթեթը: Միայն տեղական կապ՝ ոչ հաստատված, ոչ նույնականացում:",
     );
-    c.add(
-        "oc_enroll_invite_btn",
-        "Create invite",
-        "Ստեղծել հրավեր",
-    );
+    c.add("oc_enroll_invite_btn", "Create invite", "Ստեղծել հրավեր");
     c.add(
         "oc_enroll_announce_btn",
         "Fetch my announcement",
@@ -1617,17 +1637,33 @@ pub fn product_catalog() -> Catalog {
         "Հաշվառումը մերժվեց/անհասանելի է՝ ոչինչ չի հաշվառվել՝ {message}",
     );
     c.add("oc_contrib_network", "Network", "Ցանց");
-    c.add("oc_contrib_payout_status", "Payout status", "Վճարման կարգավիճակ");
-    c.add("oc_contrib_spendable", "Spendable balance?", "Ծախսելի մնացորդ՞");
+    c.add(
+        "oc_contrib_payout_status",
+        "Payout status",
+        "Վճարման կարգավիճակ",
+    );
+    c.add(
+        "oc_contrib_spendable",
+        "Spendable balance?",
+        "Ծախսելի մնացորդ՞",
+    );
     c.add(
         "oc_contrib_not_spendable",
         "No — testnet accrual only",
         "Ոչ՝ միայն testnet հաշվառում",
     );
-    c.add("oc_contrib_spendable_yes", "Yes (per node)", "Այո (հանգույցի համաձայն)");
+    c.add(
+        "oc_contrib_spendable_yes",
+        "Yes (per node)",
+        "Այո (հանգույցի համաձայն)",
+    );
     c.add("oc_contrib_unknown", "unknown", "անհայտ");
     c.add("oc_contrib_node", "Node", "Հանգույց");
-    c.add("oc_contrib_period", "Measured period", "Չափված ժամանակահատված");
+    c.add(
+        "oc_contrib_period",
+        "Measured period",
+        "Չափված ժամանակահատված",
+    );
     c.add(
         "oc_contrib_stored",
         "Stored bytes (confirmed on disk)",
@@ -1638,11 +1674,19 @@ pub fn product_catalog() -> Catalog {
         "Bytes served to peers",
         "Հանգույցներին մատուցված բայթեր",
     );
-    c.add("oc_contrib_uptime", "Node uptime", "Հանգույցի աշխատաժամանակ");
+    c.add(
+        "oc_contrib_uptime",
+        "Node uptime",
+        "Հանգույցի աշխատաժամանակ",
+    );
     c.add("oc_contrib_not_measured", "not measured", "չի չափվել");
     c.add("oc_contrib_bytes", "{count} bytes", "{count} բայթ");
     c.add("oc_contrib_seconds", "{count} s", "{count} վ");
-    c.add("oc_contrib_atoms", "{count} testnet atoms", "{count} testnet ատոմ");
+    c.add(
+        "oc_contrib_atoms",
+        "{count} testnet atoms",
+        "{count} testnet ատոմ",
+    );
     c.add(
         "oc_contrib_preview",
         "Accrual preview for this period",
@@ -1654,9 +1698,17 @@ pub fn product_catalog() -> Catalog {
         "Հաշվառման նախադիտում չկա՝ չափումը թերի է՝ {message}",
     );
     c.add("oc_contrib_storage_atoms", "Storage", "Պահեստ");
-    c.add("oc_contrib_bandwidth_atoms", "Bandwidth served", "Մատուցված թողունակություն");
+    c.add(
+        "oc_contrib_bandwidth_atoms",
+        "Bandwidth served",
+        "Մատուցված թողունակություն",
+    );
     c.add("oc_contrib_uptime_atoms", "Uptime", "Աշխատաժամանակ");
-    c.add("oc_contrib_total_atoms", "Total preview", "Ընդհանուր նախադիտում");
+    c.add(
+        "oc_contrib_total_atoms",
+        "Total preview",
+        "Ընդհանուր նախադիտում",
+    );
     c.add(
         "oc_contrib_recent",
         "Accrued testnet ledger",
@@ -1667,7 +1719,11 @@ pub fn product_catalog() -> Catalog {
         "Total accrued (not paid)",
         "Ընդհանուր հաշվառված (չվճարված)",
     );
-    c.add("oc_contrib_entries", "Accrued entries", "Հաշվառված գրառումներ");
+    c.add(
+        "oc_contrib_entries",
+        "Accrued entries",
+        "Հաշվառված գրառումներ",
+    );
     c.add(
         "oc_contrib_empty",
         "No accrued entries yet. Accrue a measured period to record the first testnet entry.",
@@ -1698,16 +1754,36 @@ pub fn product_catalog() -> Catalog {
         "Receipt refused/unavailable — nothing was issued: {message}",
         "Անդորրագիրը մերժվեց/անհասանելի է՝ ոչինչ չի թողարկվել՝ {message}",
     );
-    c.add("oc_contrib_receipts_count", "Issued receipts", "Թողարկված անդորրագրեր");
-    c.add("oc_contrib_verifier_kind", "Verifier kind", "Ստուգողի տեսակը");
+    c.add(
+        "oc_contrib_receipts_count",
+        "Issued receipts",
+        "Թողարկված անդորրագրեր",
+    );
+    c.add(
+        "oc_contrib_verifier_kind",
+        "Verifier kind",
+        "Ստուգողի տեսակը",
+    );
     c.add(
         "oc_contrib_not_network_verified",
         "No — self-signed locally, not approved by the network",
         "Ոչ՝ տեղում ինքնաստորագրված, ցանցի կողմից չհաստատված",
     );
-    c.add("oc_contrib_receipt_latest", "Latest receipt", "Վերջին անդորրագիրը");
-    c.add("oc_contrib_receipt_status", "Signature check", "Ստորագրության ստուգում");
-    c.add("oc_contrib_receipt_expires", "Receipt expires", "Անդորրագիրը լրանում է");
+    c.add(
+        "oc_contrib_receipt_latest",
+        "Latest receipt",
+        "Վերջին անդորրագիրը",
+    );
+    c.add(
+        "oc_contrib_receipt_status",
+        "Signature check",
+        "Ստորագրության ստուգում",
+    );
+    c.add(
+        "oc_contrib_receipt_expires",
+        "Receipt expires",
+        "Անդորրագիրը լրանում է",
+    );
     c.add(
         "oc_contrib_receipts_empty",
         "No settlement receipts yet. Accrue a measured period, then issue its signed receipt.",
@@ -1718,7 +1794,11 @@ pub fn product_catalog() -> Catalog {
         "Receipts unavailable — node not connected, so no receipts are shown: {message}",
         "Անդորրագրերն անհասանելի են՝ հանգույցը միացված չէ, ուստի անդորրագրեր չեն ցուցադրվում՝ {message}",
     );
-    c.add("oc_contrib_receipt_export", "Export receipts (JSON)", "Արտահանել անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_receipt_export",
+        "Export receipts (JSON)",
+        "Արտահանել անդորրագրերը (JSON)",
+    );
     c.add(
         "oc_contrib_receipt_verify",
         "Verify latest receipt signature",
@@ -1749,11 +1829,31 @@ pub fn product_catalog() -> Catalog {
         "Verifier enrollment (approval)",
         "Ստուգողի գրանցում (հաստատում)",
     );
-    c.add("oc_contrib_approval_status", "This node as verifier", "Այս հանգույցը որպես ստուգող");
-    c.add("oc_contrib_active_verifiers", "Approved verifiers", "Հաստատված ստուգողներ");
-    c.add("oc_contrib_certificate_status", "Verifier certificate", "Ստուգողի վկայական");
-    c.add("oc_contrib_certificate_expires", "Certificate expires (unix)", "Վկայականի ավարտը (unix)");
-    c.add("oc_contrib_pending_requests", "Pending requests", "Սպասող հայտեր");
+    c.add(
+        "oc_contrib_approval_status",
+        "This node as verifier",
+        "Այս հանգույցը որպես ստուգող",
+    );
+    c.add(
+        "oc_contrib_active_verifiers",
+        "Approved verifiers",
+        "Հաստատված ստուգողներ",
+    );
+    c.add(
+        "oc_contrib_certificate_status",
+        "Verifier certificate",
+        "Ստուգողի վկայական",
+    );
+    c.add(
+        "oc_contrib_certificate_expires",
+        "Certificate expires (unix)",
+        "Վկայականի ավարտը (unix)",
+    );
+    c.add(
+        "oc_contrib_pending_requests",
+        "Pending requests",
+        "Սպասող հայտեր",
+    );
     c.add(
         "oc_contrib_enroll_request",
         "Request verifier enrollment",
@@ -1784,8 +1884,16 @@ pub fn product_catalog() -> Catalog {
         "Ask a connected, enrolled remote verifier node to co-sign your self-signed receipt over the peer transport. Only an approved verifier's co-signature makes it network-verified; testnet accounting only — not paid, not spendable.",
         "Խնդրեք միացված, գրանցված հեռավար ստուգող հանգույցին համաստորագրել ձեր ինքնաստորագրված անդորրագիրը peer տրանսպորտով։ Միայն հաստատված ստուգողի համաստորագրությունն է այն դարձնում ցանցով ստուգված՝ միայն testnet հաշվառում, չվճարված, չծախսվող։",
     );
-    c.add("oc_contrib_cosign_count", "Co-signed receipts", "Համաստորագրված անդորրագրեր");
-    c.add("oc_contrib_trust_level", "Trust level", "Վստահության մակարդակ");
+    c.add(
+        "oc_contrib_cosign_count",
+        "Co-signed receipts",
+        "Համաստորագրված անդորրագրեր",
+    );
+    c.add(
+        "oc_contrib_trust_level",
+        "Trust level",
+        "Վստահության մակարդակ",
+    );
     c.add("oc_contrib_co_signer", "Co-signer", "Համաստորագրող");
     c.add(
         "oc_contrib_cosign_empty",
@@ -1837,13 +1945,21 @@ pub fn product_catalog() -> Catalog {
         "Co-signing request failed/unavailable — receipt stays self-signed, not network-verified: {message}",
         "Համաստորագրման հայտը ձախողվեց/անհասանելի է՝ անդորրագիրը մնում է ինքնաստորագրված, ցանցով չստուգված՝ {message}",
     );
-    c.add("oc_contrib_cosign_export", "Export co-signed receipts (JSON)", "Արտահանել համաստորագրված անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_cosign_export",
+        "Export co-signed receipts (JSON)",
+        "Արտահանել համաստորագրված անդորրագրերը (JSON)",
+    );
     c.add(
         "oc_contrib_cosign_export_none",
         "No co-signed receipts to export yet — nothing was downloaded.",
         "Արտահանելու համաստորագրված անդորրագրեր դեռ չկան՝ ոչինչ չներբեռնվեց։",
     );
-    c.add("oc_contrib_cosign_import", "Import co-signed receipts (JSON)", "Ներմուծել համաստորագրված անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_cosign_import",
+        "Import co-signed receipts (JSON)",
+        "Ներմուծել համաստորագրված անդորրագրերը (JSON)",
+    );
     c.add(
         "oc_contrib_cosign_importing",
         "Importing {count} co-signed receipt(s) — each is stored only if it network-verifies against an approved verifier right now…",
@@ -1864,7 +1980,11 @@ pub fn product_catalog() -> Catalog {
         "Network-verified: signed by an approved verifier (testnet accounting only; not paid, not spendable).",
         "Ցանցով ստուգված է՝ ստորագրված հաստատված ստուգողի կողմից (միայն testnet հաշվառում՝ չվճարված, չծախսվող):",
     );
-    c.add("oc_contrib_receipt_import", "Import receipts (JSON)", "Ներմուծել անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_receipt_import",
+        "Import receipts (JSON)",
+        "Ներմուծել անդորրագրերը (JSON)",
+    );
     c.add(
         "oc_contrib_receipt_importing",
         "Importing {count} receipt(s) — each is stored only if it network-verifies against an approved verifier…",
@@ -1906,15 +2026,27 @@ pub fn product_catalog() -> Catalog {
         "Ամսական ցիկլն անհասանելի է՝ հանգույցը միացված չէ, ուստի epoch-ների ընդհանուրներ չեն ցուցադրվում՝ {message}",
     );
     c.add("oc_epoch_current", "Current epoch", "Ընթացիկ epoch");
-    c.add("oc_epoch_closes", "Epoch closes (UTC)", "Epoch-ը փակվում է (UTC)");
+    c.add(
+        "oc_epoch_closes",
+        "Epoch closes (UTC)",
+        "Epoch-ը փակվում է (UTC)",
+    );
     c.add("oc_epoch_status", "Epoch status", "Epoch-ի կարգավիճակ");
-    c.add("oc_epoch_entries", "Accrued entries", "Հաշվառված գրառումներ");
+    c.add(
+        "oc_epoch_entries",
+        "Accrued entries",
+        "Հաշվառված գրառումներ",
+    );
     c.add(
         "oc_epoch_straddling",
         "Entries straddling month start (counted whole, not split)",
         "Ամսվա սկիզբը հատող գրառումներ (հաշվված ամբողջությամբ, չբաժանված)",
     );
-    c.add("oc_epoch_total", "Epoch total (testnet)", "Epoch-ի ընդհանուրը (testnet)");
+    c.add(
+        "oc_epoch_total",
+        "Epoch total (testnet)",
+        "Epoch-ի ընդհանուրը (testnet)",
+    );
     c.add(
         "oc_epoch_served",
         "Measured bytes served in epoch",
@@ -1961,11 +2093,7 @@ pub fn product_catalog() -> Catalog {
         "ONECOIN ledger balance (this node's ledger)",
         "ONECOIN մատյանի մնացորդ (այս հանգույցի մատյանը)",
     );
-    c.add(
-        "oc_wallet_balance_atoms",
-        "{count} atoms",
-        "{count} ատոմ",
-    );
+    c.add("oc_wallet_balance_atoms", "{count} atoms", "{count} ատոմ");
     c.add(
         "oc_wallet_testnet_accrued",
         "Testnet contribution accrual (separate, not spendable)",
@@ -2001,7 +2129,11 @@ pub fn product_catalog() -> Catalog {
         "Loading testnet wallet…",
         "Testnet դրամապանակը բեռնվում է…",
     );
-    c.add("oc_transfer_wallet_id", "Your wallet id", "Քո դրամապանակի id-ն");
+    c.add(
+        "oc_transfer_wallet_id",
+        "Your wallet id",
+        "Քո դրամապանակի id-ն",
+    );
     c.add(
         "oc_transfer_accrued",
         "Accrued from measured contribution (testnet atoms)",
@@ -2032,7 +2164,11 @@ pub fn product_catalog() -> Catalog {
         "Amount (testnet atoms)",
         "Գումարը (testnet ատոմ)",
     );
-    c.add("oc_transfer_memo_ph", "Memo (optional)", "Նշում (ըստ ցանկության)");
+    c.add(
+        "oc_transfer_memo_ph",
+        "Memo (optional)",
+        "Նշում (ըստ ցանկության)",
+    );
     c.add(
         "oc_transfer_send",
         "Send testnet atoms",
@@ -2130,11 +2266,7 @@ pub fn product_catalog() -> Catalog {
         "From wallet",
         "Ուղարկող դրամապանակ",
     );
-    c.add(
-        "oc_transfer_verify_to",
-        "To wallet",
-        "Ստացող դրամապանակ",
-    );
+    c.add("oc_transfer_verify_to", "To wallet", "Ստացող դրամապանակ");
     c.add(
         "oc_transfer_verify_amount",
         "Amount (testnet atoms)",

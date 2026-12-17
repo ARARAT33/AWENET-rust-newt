@@ -443,7 +443,13 @@ impl VerifierRegistry {
         at_unix: u64,
         ttl_secs: u64,
     ) -> Result<VerifierCertificate, VerifierNetError> {
-        self.enroll_parts(founder, verifier_awe_id, verifier_public_key, at_unix, ttl_secs)
+        self.enroll_parts(
+            founder,
+            verifier_awe_id,
+            verifier_public_key,
+            at_unix,
+            ttl_secs,
+        )
     }
 
     /// Founder renewal: re-issues the certificate of an enrolled

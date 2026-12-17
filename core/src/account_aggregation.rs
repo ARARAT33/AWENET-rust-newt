@@ -26,8 +26,8 @@
 
 use crate::identity::Identity;
 use crate::peer_identity::{
-    base64url_decode_canonical, base64url_nopad, build_announcement, identity_id_for,
-    iso8601_utc, verify_announcement, MAX_TTL_SEC, PROJECT_SUBJECTS,
+    base64url_decode_canonical, base64url_nopad, build_announcement, identity_id_for, iso8601_utc,
+    verify_announcement, MAX_TTL_SEC, PROJECT_SUBJECTS,
 };
 use rand_core::{OsRng, RngCore};
 
@@ -134,8 +134,12 @@ pub fn build_account_manifest(
     let mut last_order: Option<usize> = None;
     let mut announcement_nonces: Vec<String> = Vec::new();
     for e in enrollments {
-        let subject = subject_for(e.project)
-            .ok_or_else(|| format!("unknown project \"{}\" (four-project mission scope)", e.project))?;
+        let subject = subject_for(e.project).ok_or_else(|| {
+            format!(
+                "unknown project \"{}\" (four-project mission scope)",
+                e.project
+            )
+        })?;
         let order = PROJECT_ORDER.iter().position(|p| *p == e.project).unwrap();
         if last_order.is_some_and(|last| order <= last) {
             return Err(format!(
@@ -150,7 +154,10 @@ pub fn build_account_manifest(
         let verified = verify_announcement(&e.announcement, issued_at_epoch)
             .map_err(|err| format!("{} announcement: {err}", e.project))?;
         if verified.project != e.project || verified.subject_kind != subject {
-            return Err(format!("{} announcement project/subjectKind mismatch", e.project));
+            return Err(format!(
+                "{} announcement project/subjectKind mismatch",
+                e.project
+            ));
         }
         if verified.public_key != e.identity.public.public_key
             || verified.identity_id != identity_id_for(&e.identity.public.public_key)
@@ -161,13 +168,13 @@ pub fn build_account_manifest(
             ));
         }
         if verified.issued_at_epoch > issued_at_epoch {
-            return Err(format!("{} announcement issued after the manifest", e.project));
-        }
-        if expires_at_epoch > verified.expires_at_epoch {
             return Err(format!(
-                "manifest outlives the {} announcement",
+                "{} announcement issued after the manifest",
                 e.project
             ));
+        }
+        if expires_at_epoch > verified.expires_at_epoch {
+            return Err(format!("manifest outlives the {} announcement", e.project));
         }
         if announcement_nonces.contains(&verified.nonce) {
             return Err("announcement nonce reuse across enrollments".into());
@@ -340,18 +347,44 @@ pub const INVITE_NOTE: &str = "Account enrollment invite. linked-local-only: thi
 pub const BUNDLE_NOTE: &str = "Account enrollment bundle. linked-local-only: the enrollment key consents to link under the named account for the invite window only; no party has approved this account and this is not authentication of any account.";
 
 const INVITE_FIELDS: [&str; 15] = [
-    "version", "kind", "algorithm", "accountId", "accountPublicKey",
-    "project", "subjectKind", "status", "nonce", "issuedAt", "expiresAt",
-    "issuedAtEpoch", "expiresAtEpoch", "signature", "note",
+    "version",
+    "kind",
+    "algorithm",
+    "accountId",
+    "accountPublicKey",
+    "project",
+    "subjectKind",
+    "status",
+    "nonce",
+    "issuedAt",
+    "expiresAt",
+    "issuedAtEpoch",
+    "expiresAtEpoch",
+    "signature",
+    "note",
 ];
 const BUNDLE_FIELDS: [&str; 12] = [
-    "version", "kind", "algorithm", "accountId", "project", "subjectKind",
-    "status", "inviteNonce", "issuedAtEpoch", "expiresAtEpoch",
-    "enrollment", "note",
+    "version",
+    "kind",
+    "algorithm",
+    "accountId",
+    "project",
+    "subjectKind",
+    "status",
+    "inviteNonce",
+    "issuedAtEpoch",
+    "expiresAtEpoch",
+    "enrollment",
+    "note",
 ];
 const ENROLLMENT_FIELDS: [&str; 7] = [
-    "project", "subjectKind", "identityId", "publicKey", "announcement",
-    "linkSignature", "deviceApproval",
+    "project",
+    "subjectKind",
+    "identityId",
+    "publicKey",
+    "announcement",
+    "linkSignature",
+    "deviceApproval",
 ];
 
 fn check_closed_fields(
@@ -421,9 +454,8 @@ pub fn create_enrollment_invite(
     issued_at_epoch: i64,
     ttl_sec: i64,
 ) -> Result<serde_json::Value, String> {
-    let subject_kind = subject_for(project).ok_or_else(|| {
-        format!("unknown project \"{project}\" (four-project mission scope)")
-    })?;
+    let subject_kind = subject_for(project)
+        .ok_or_else(|| format!("unknown project \"{project}\" (four-project mission scope)"))?;
     if ttl_sec <= 0 || ttl_sec > MAX_TTL_SEC {
         return Err(format!("ttl must be 1..={MAX_TTL_SEC} seconds"));
     }
@@ -435,17 +467,19 @@ pub fn create_enrollment_invite(
         .ok_or("expiry overflow")?;
     let account_id = identity_id_for(&account_root.public.public_key);
     let nonce = random_nonce();
-    let signature = base64url_nopad(&account_root.sign(
-        invite_payload(
-            &account_id,
-            project,
-            subject_kind,
-            &nonce,
-            issued_at_epoch,
-            expires_at_epoch,
-        )
-        .as_bytes(),
-    ));
+    let signature = base64url_nopad(
+        &account_root.sign(
+            invite_payload(
+                &account_id,
+                project,
+                subject_kind,
+                &nonce,
+                issued_at_epoch,
+                expires_at_epoch,
+            )
+            .as_bytes(),
+        ),
+    );
     Ok(serde_json::json!({
         "version": 1,
         "kind": "33id-account-enrollment-invite",
@@ -491,8 +525,7 @@ pub fn verify_enrollment_invite(
         );
     }
     let project = get_str("project").ok_or("invite project missing")?;
-    let subject_kind = subject_for(project)
-        .ok_or("invite project outside four-project scope")?;
+    let subject_kind = subject_for(project).ok_or("invite project outside four-project scope")?;
     if get_str("subjectKind") != Some(subject_kind) {
         return Err("invite subjectKind does not match project".into());
     }
@@ -523,9 +556,7 @@ pub fn verify_enrollment_invite(
     {
         return Err("invite epoch out of range".into());
     }
-    if expires_at_epoch <= issued_at_epoch
-        || expires_at_epoch - issued_at_epoch > MAX_TTL_SEC
-    {
+    if expires_at_epoch <= issued_at_epoch || expires_at_epoch - issued_at_epoch > MAX_TTL_SEC {
         return Err("invite expiry must be after issue within max TTL".into());
     }
     if get_str("issuedAt") != Some(iso8601_utc(issued_at_epoch).as_str())
@@ -560,8 +591,7 @@ pub fn verify_enrollment_invite(
     );
     if !Identity::verify_strict(&account_public_key, payload.as_bytes(), &signature) {
         return Err(
-            "invite signature verification failed (account root did not issue this invite)"
-                .into(),
+            "invite signature verification failed (account root did not issue this invite)".into(),
         );
     }
     Ok(VerifiedInvite {
@@ -586,12 +616,14 @@ fn consent_enrollment(
     project: &str,
     now_epoch: i64,
 ) -> Result<serde_json::Value, String> {
-    let subject_kind = subject_for(project)
-        .ok_or_else(|| format!("unknown project \"{project}\""))?;
+    let subject_kind =
+        subject_for(project).ok_or_else(|| format!("unknown project \"{project}\""))?;
     let verified = verify_announcement(announcement, now_epoch)
         .map_err(|err| format!("{project} announcement: {err}"))?;
     if verified.project != project || verified.subject_kind != subject_kind {
-        return Err(format!("{project} announcement project/subjectKind mismatch"));
+        return Err(format!(
+            "{project} announcement project/subjectKind mismatch"
+        ));
     }
     if verified.public_key != identity.public.public_key {
         return Err(format!(
@@ -655,8 +687,12 @@ pub fn create_awenet_invite_with_holder(
     let verified = verify_enrollment_invite(&invite, issued_at_epoch)?;
     let announcement_ttl = (ttl_sec + 1800).min(MAX_TTL_SEC);
     let announcement = loop {
-        let candidate =
-            build_announcement(peer_identity, capabilities, issued_at_epoch, announcement_ttl)?;
+        let candidate = build_announcement(
+            peer_identity,
+            capabilities,
+            issued_at_epoch,
+            announcement_ttl,
+        )?;
         if candidate["nonce"].as_str() != Some(verified.nonce.as_str()) {
             break candidate;
         }
@@ -727,8 +763,8 @@ fn verify_enrollment_value(
     }
     let get_str = |k: &str| enrollment.get(k).and_then(|v| v.as_str());
     let project = get_str("project").ok_or("enrollment project missing")?;
-    let subject_kind = subject_for(project)
-        .ok_or("enrollment project outside four-project scope")?;
+    let subject_kind =
+        subject_for(project).ok_or("enrollment project outside four-project scope")?;
     if get_str("subjectKind") != Some(subject_kind) {
         return Err("enrollment subjectKind does not match project".into());
     }
@@ -797,8 +833,8 @@ pub fn verify_enrollment_bundle(
     invite: &serde_json::Value,
     now_epoch: i64,
 ) -> Result<serde_json::Value, String> {
-    let verified_invite = verify_enrollment_invite(invite, now_epoch)
-        .map_err(|err| format!("invite: {err}"))?;
+    let verified_invite =
+        verify_enrollment_invite(invite, now_epoch).map_err(|err| format!("invite: {err}"))?;
     check_closed_fields(bundle, &BUNDLE_FIELDS, "bundle")?;
     let get_str = |k: &str| bundle.get(k).and_then(|v| v.as_str());
     if bundle.get("version").and_then(|v| v.as_i64()) != Some(1) {
@@ -839,8 +875,7 @@ pub fn verify_enrollment_bundle(
         .get("enrollment")
         .ok_or("bundle enrollment missing (summary-only bundles fail closed)")?
         .clone();
-    if enrollment.get("project").and_then(|v| v.as_str())
-        != Some(verified_invite.project.as_str())
+    if enrollment.get("project").and_then(|v| v.as_str()) != Some(verified_invite.project.as_str())
     {
         return Err("bundle enrollment project does not match the invited project".into());
     }
@@ -924,8 +959,7 @@ pub fn assemble_account_manifest(
             .join("|"),
         );
     }
-    let signature =
-        base64url_nopad(&account_root.sign(payload_lines.join("\n").as_bytes()));
+    let signature = base64url_nopad(&account_root.sign(payload_lines.join("\n").as_bytes()));
     Ok(serde_json::json!({
         "version": 1,
         "kind": "33id-account-aggregation",
@@ -953,9 +987,20 @@ pub const HOLDER_CONSENT_NOTE: &str = "Account holder consent. holder-approved-l
 pub const ACCOUNT_NOTE_HOLDER_APPROVED: &str = "One-account aggregation manifest with account holder consent. linked-local-only, holder-approved-local-only: the account root key approved exactly these enrollments for local use; no third party has approved this account and this is not authentication of any account.";
 
 const MANIFEST_FIELDS: [&str; 15] = [
-    "version", "kind", "algorithm", "accountId", "accountPublicKey",
-    "status", "enrollments", "nonce", "issuedAt", "expiresAt",
-    "issuedAtEpoch", "expiresAtEpoch", "signature", "note",
+    "version",
+    "kind",
+    "algorithm",
+    "accountId",
+    "accountPublicKey",
+    "status",
+    "enrollments",
+    "nonce",
+    "issuedAt",
+    "expiresAt",
+    "issuedAtEpoch",
+    "expiresAtEpoch",
+    "signature",
+    "note",
     "holderConsent",
 ];
 
@@ -1054,9 +1099,7 @@ pub fn approve_account_manifest(
             .position(|p| *p == project)
             .ok_or("enrollment project outside four-project scope")?;
         if last_index.is_some_and(|last| index <= last) {
-            return Err(
-                "enrollments must be unique and in canonical project order".into(),
-            );
+            return Err("enrollments must be unique and in canonical project order".into());
         }
         last_index = Some(index);
         approved_projects.push(project);
@@ -1109,8 +1152,8 @@ pub fn approve_account_manifest(
         );
     }
     let aggregation_payload = payload_lines.join("\n");
-    let signature_str = get_str("signature")
-        .ok_or("manifest signature missing (unsigned claims fail closed)")?;
+    let signature_str =
+        get_str("signature").ok_or("manifest signature missing (unsigned claims fail closed)")?;
     let signature: [u8; 64] = base64url_decode_canonical(signature_str, 64)
         .and_then(|v| v.try_into().ok())
         .ok_or("manifest signature must be canonical base64url (64 bytes)")?;
@@ -1136,9 +1179,9 @@ pub fn approve_account_manifest(
     }
     let mut consent_nonce = random_nonce();
     while consent_nonce == nonce
-        || enrollments.iter().any(|e| {
-            e["announcement"]["nonce"].as_str() == Some(consent_nonce.as_str())
-        })
+        || enrollments
+            .iter()
+            .any(|e| e["announcement"]["nonce"].as_str() == Some(consent_nonce.as_str()))
     {
         consent_nonce = random_nonce();
     }
@@ -1219,8 +1262,8 @@ mod tests {
     fn awenet_manifest_is_linked_local_only_with_others_missing() {
         let root = identity("account-root");
         let peer = identity("awenet-peer");
-        let m = build_awenet_account_manifest(&root, &peer, &["relay"], 1_800_000_000, 3600)
-            .unwrap();
+        let m =
+            build_awenet_account_manifest(&root, &peer, &["relay"], 1_800_000_000, 3600).unwrap();
         assert_eq!(m["kind"], "33id-account-aggregation");
         assert_eq!(m["status"], "linked-local-only");
         assert_eq!(m["note"], ACCOUNT_NOTE);
@@ -1449,14 +1492,10 @@ mod tests {
         // Empty / over-long TTL.
         assert!(build_account_manifest(&root, &[], 1_800_000_000, 3600).is_err());
         assert!(build_awenet_account_manifest(&root, &peer, &[], 1_800_000_000, 0).is_err());
-        assert!(build_awenet_account_manifest(
-            &root,
-            &peer,
-            &[],
-            1_800_000_000,
-            MAX_TTL_SEC + 1
-        )
-        .is_err());
+        assert!(
+            build_awenet_account_manifest(&root, &peer, &[], 1_800_000_000, MAX_TTL_SEC + 1)
+                .is_err()
+        );
     }
 
     // Announcement for an arbitrary project, signed directly
@@ -1508,10 +1547,9 @@ mod tests {
         let peer = identity("awenet-peer");
         let aweos = identity("aweos-device");
         let issued = 1_800_000_000;
-        let (invite, holder) = create_awenet_invite_with_holder(
-            &root, &peer, "AWEOS", &["storage"], issued, 1800,
-        )
-        .unwrap();
+        let (invite, holder) =
+            create_awenet_invite_with_holder(&root, &peer, "AWEOS", &["storage"], issued, 1800)
+                .unwrap();
         assert_eq!(invite["status"], "linked-local-only");
         assert_eq!(invite["note"], INVITE_NOTE);
         assert_eq!(holder["project"], "AWENET");
@@ -1526,8 +1564,7 @@ mod tests {
             bundle["enrollment"]
         );
         let manifest =
-            assemble_account_manifest(&root, &invite, &bundle, &[holder], issued + 2)
-                .unwrap();
+            assemble_account_manifest(&root, &invite, &bundle, &[holder], issued + 2).unwrap();
         assert_eq!(manifest["status"], "linked-local-only");
         assert_eq!(manifest["nonce"], invite["nonce"]);
         let projects: Vec<&str> = manifest["enrollments"]
@@ -1592,21 +1629,16 @@ mod tests {
         let impostor = identity("impostor");
         let issued = 1_800_000_000;
         // Inviting AWENET from AWENET / unknown project.
-        assert!(create_awenet_invite_with_holder(
-            &root, &peer, "AWENET", &[], issued, 1800
-        )
-        .is_err());
+        assert!(
+            create_awenet_invite_with_holder(&root, &peer, "AWENET", &[], issued, 1800).is_err()
+        );
         assert!(create_enrollment_invite(&root, "AWESearch", issued, 1800).is_err());
-        let (invite, holder) = create_awenet_invite_with_holder(
-            &root, &peer, "AWEOS", &[], issued, 1800,
-        )
-        .unwrap();
+        let (invite, holder) =
+            create_awenet_invite_with_holder(&root, &peer, "AWEOS", &[], issued, 1800).unwrap();
         let ann = announcement_for(&aweos, "AWEOS", issued - 60, issued + 3600);
         // Forged invite signature: no consent.
         let mut forged = invite.clone();
-        forged["signature"] = serde_json::json!(base64url_nopad(
-            &impostor.sign(b"forged")
-        ));
+        forged["signature"] = serde_json::json!(base64url_nopad(&impostor.sign(b"forged")));
         assert!(create_enrollment_bundle(&aweos, &ann, &forged, issued).is_err());
         // Approval-claiming invite: no consent.
         let mut approved = invite.clone();
@@ -1634,8 +1666,7 @@ mod tests {
         assert!(verify_enrollment_bundle(&tampered, &invite, issued).is_err());
         // Bundle carrying deviceApproval: countersign path refuses.
         let mut with_approval = bundle.clone();
-        with_approval["enrollment"]["deviceApproval"] =
-            serde_json::json!({"request": {}});
+        with_approval["enrollment"]["deviceApproval"] = serde_json::json!({"request": {}});
         assert!(verify_enrollment_bundle(&with_approval, &invite, issued).is_err());
         // Duplicate project in assembly.
         assert!(assemble_account_manifest(
@@ -1647,14 +1678,7 @@ mod tests {
         )
         .is_err());
         // Another root cannot countersign this invite.
-        assert!(assemble_account_manifest(
-            &impostor,
-            &invite,
-            &bundle,
-            &[holder],
-            issued
-        )
-        .is_err());
+        assert!(assemble_account_manifest(&impostor, &invite, &bundle, &[holder], issued).is_err());
     }
     #[test]
     fn holder_consent_approves_own_manifest_and_binds_digest() {
@@ -1737,10 +1761,7 @@ mod tests {
         ));
         // Default TTL = remaining manifest window, never beyond.
         let full = approve_account_manifest(&root, &m, now + 10, None).unwrap();
-        assert_eq!(
-            full["holderConsent"]["expiresAtEpoch"],
-            m["expiresAtEpoch"]
-        );
+        assert_eq!(full["holderConsent"]["expiresAtEpoch"], m["expiresAtEpoch"]);
     }
 
     #[test]
@@ -1754,8 +1775,7 @@ mod tests {
         assert!(approve_account_manifest(&impostor, &m, now, None).is_err());
         // Tampered enrollment list breaks re-verification/root signature.
         let mut tampered = m.clone();
-        tampered["enrollments"][0]["announcement"]["capabilities"] =
-            serde_json::json!(["admin"]);
+        tampered["enrollments"][0]["announcement"]["capabilities"] = serde_json::json!(["admin"]);
         assert!(approve_account_manifest(&root, &tampered, now, None).is_err());
         // Unknown field / upgraded status fail closed.
         let mut extra = m.clone();

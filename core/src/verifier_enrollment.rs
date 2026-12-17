@@ -338,12 +338,7 @@ impl EnrollmentBook {
             {
                 existing.clone()
             }
-            _ => registry.enroll_public(
-                founder,
-                &AweId::from_public_key(&key),
-                &key,
-                now_unix,
-            )?,
+            _ => registry.enroll_public(founder, &AweId::from_public_key(&key), &key, now_unix)?,
         };
         let record = &mut self.records[index];
         record.status = EnrollmentStatus::Approved;

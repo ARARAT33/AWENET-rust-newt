@@ -30,6 +30,7 @@ use awep2p_core::awenetwork::{
     Complexity, SubmissionStatus, TaskFilter, TaskPhase, TaskSubmission, WorkCategory, WorkMarket,
     WorkTask, WorkTaskSpec, WorkTaskStatus,
 };
+use awep2p_core::contribution_accounting::{NETWORK_LABEL, PAYOUT_STATUS};
 use awep2p_core::founder::FounderAuthority;
 use awep2p_core::founder_guard::FounderGuard;
 use awep2p_core::i18n::{product_catalog, Locale, FALLBACK_LOCALE};
@@ -42,7 +43,6 @@ use awep2p_core::resource_meter::SignedUsageReport;
 use awep2p_core::store_escrow::{DisputeRuling, StoreEscrow, StoreOrder};
 use awep2p_core::storefront::{Product, ProductFilter, ProductKind, Storefront};
 use awep2p_core::treasury::{Treasury, TreasuryFlow};
-use awep2p_core::contribution_accounting::{NETWORK_LABEL, PAYOUT_STATUS};
 use awep2p_core::verifier_enrollment::{
     EnrollmentBook, EnrollmentError, EnrollmentRequest, EnrollmentStatus,
 };
@@ -2936,7 +2936,6 @@ fn verifier_submit_report(
     ok(serde_json::json!({ "status": "accepted" }))
 }
 
-
 // ---------------------------------------------------------------------------
 // Verifier enrollment/approval: candidate-signed requests, founder
 // approval into the signed registry. Pending/rejected confers
@@ -3035,8 +3034,9 @@ fn verifier_enrollment_status(
         .collect();
     let mut body = enrollment_labels();
     body["status"] = "ok".into();
-    body["founder"] =
-        AweId::from_public_key(registry.founder_public_key()).to_hex().into();
+    body["founder"] = AweId::from_public_key(registry.founder_public_key())
+        .to_hex()
+        .into();
     let now = now_unix();
     body["active_verifiers"] = registry.active_verifiers_at(now).into();
     let local_certificate = registry.certificate(&identity.public.public_key);
@@ -3086,9 +3086,7 @@ fn verifier_enrollment_request(
         Some(value) if !value.is_null() => {
             match serde_json::from_value::<EnrollmentRequest>(value.clone()) {
                 Ok(request) => request,
-                Err(error) => {
-                    return err(400, format!("invalid enrollment request: {error}"))
-                }
+                Err(error) => return err(400, format!("invalid enrollment request: {error}")),
             }
         }
         _ => EnrollmentRequest::create(identity, now),
@@ -3100,20 +3098,16 @@ fn verifier_enrollment_request(
         let Ok(verifier_net) = verifier_state.lock() else {
             return err(500, "verifier state lock failed".to_string());
         };
-        match economy.verifier_enrollment.submit(
-            request,
-            Some(verifier_net.registry()),
-            now,
-        ) {
+        match economy
+            .verifier_enrollment
+            .submit(request, Some(verifier_net.registry()), now)
+        {
             Ok(record) => record,
             Err(error) => return enrollment_error_response(error),
         }
     };
     if let Err(message) = save_economy(&economy, economy_path) {
-        return err(
-            500,
-            format!("enrollment persistence failed: {message}"),
-        );
+        return err(500, format!("enrollment persistence failed: {message}"));
     }
     let mut body = enrollment_labels();
     body["status"] = "pending".into();
@@ -3918,8 +3912,7 @@ mod tests {
         let (economy, _created) = load_or_create(&founder, &economy_path);
         let economy_state: EconomyState = Arc::new(Mutex::new(economy));
         let ledger: LedgerState = Arc::new(Mutex::new(OnecoinLedger::default()));
-        let verifier_state: VerifierNetState =
-            Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
+        let verifier_state: VerifierNetState = Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
         let call = |method: &str, path: &str, body: &str, who: &Identity| {
             handle(
                 method,
@@ -3958,7 +3951,10 @@ mod tests {
         let (status, _mime, response) =
             call("POST", "/api/verifier/enrollment/request", &body, &founder);
         assert_eq!(status, "400 Bad Request", "{response}");
-        assert!(response.contains(r#""network_verified":false"#), "{response}");
+        assert!(
+            response.contains(r#""network_verified":false"#),
+            "{response}"
+        );
 
         // Candidate-signed request lands pending, confers nothing.
         let request = EnrollmentRequest::create(&candidate, now_unix());
@@ -3984,8 +3980,7 @@ mod tests {
         );
 
         // Status shows pending + zero active verifiers.
-        let (status, _mime, response) =
-            call("GET", "/api/verifier/enrollment", "", &founder);
+        let (status, _mime, response) = call("GET", "/api/verifier/enrollment", "", &founder);
         assert_eq!(status, "200 OK", "{response}");
         let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(parsed["pending_requests"], 1);
@@ -4002,13 +3997,11 @@ mod tests {
             &candidate,
         );
         assert_eq!(status, "403 Forbidden", "{response}");
-        assert!(
-            !verifier_state
-                .lock()
-                .unwrap()
-                .registry()
-                .is_active(&candidate.public.public_key)
-        );
+        assert!(!verifier_state
+            .lock()
+            .unwrap()
+            .registry()
+            .is_active(&candidate.public.public_key));
 
         // Founder approval enrolls with a signed certificate.
         let (status, _mime, response) = call(
@@ -4022,13 +4015,11 @@ mod tests {
         assert_eq!(parsed["status"], "approved");
         assert_eq!(parsed["approval_status"], "approved_active");
         assert_eq!(parsed["network"], "testnet");
-        assert!(
-            verifier_state
-                .lock()
-                .unwrap()
-                .registry()
-                .is_active(&candidate.public.public_key)
-        );
+        assert!(verifier_state
+            .lock()
+            .unwrap()
+            .registry()
+            .is_active(&candidate.public.public_key));
         // Approval persisted: economy book + verifier snapshot reload.
         let (reloaded, _created) = load_or_create(&founder, &economy_path);
         assert_eq!(
@@ -4067,13 +4058,11 @@ mod tests {
             &founder,
         );
         assert_eq!(status, "400 Bad Request", "{response}");
-        assert!(
-            !verifier_state
-                .lock()
-                .unwrap()
-                .registry()
-                .is_active(&rejected.public.public_key)
-        );
+        assert!(!verifier_state
+            .lock()
+            .unwrap()
+            .registry()
+            .is_active(&rejected.public.public_key));
 
         // Local node self-request: signed by this node, still pending.
         let (status, _mime, response) =
@@ -4084,5 +4073,4 @@ mod tests {
         assert_eq!(parsed["verifier"], founder.public.awe_id.to_hex());
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

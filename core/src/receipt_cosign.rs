@@ -500,8 +500,7 @@ impl CoSignedReceipt {
         if self.cosign_id != self.compute_cosign_id() {
             return Err(CoSignVerifyError::CoSignIdMismatch);
         }
-        let signature =
-            decode_signature(&self.signature).ok_or(CoSignVerifyError::BadSignature)?;
+        let signature = decode_signature(&self.signature).ok_or(CoSignVerifyError::BadSignature)?;
         if !Identity::verify_strict(&co_signer_key, &self.signing_bytes(), &signature) {
             return Err(CoSignVerifyError::BadSignature);
         }
@@ -534,9 +533,7 @@ impl CoSignedReceipt {
             None => return Err(CoSignVerifyError::CoSignerNotApproved),
             Some(certificate) => match certificate.status_at(now_unix) {
                 CertificateStatus::Active => {}
-                CertificateStatus::Retired => {
-                    return Err(CoSignVerifyError::CoSignerRetired)
-                }
+                CertificateStatus::Retired => return Err(CoSignVerifyError::CoSignerRetired),
                 CertificateStatus::Expired | CertificateStatus::LegacyNoExpiry => {
                     return Err(CoSignVerifyError::CoSignerCertificateExpired)
                 }
@@ -652,8 +649,7 @@ impl CoSignRejection {
         if &verifier_key != trusted_verifier_public_key {
             return Err(CoSignVerifyError::BadSignature);
         }
-        let signature =
-            decode_signature(&self.signature).ok_or(CoSignVerifyError::BadSignature)?;
+        let signature = decode_signature(&self.signature).ok_or(CoSignVerifyError::BadSignature)?;
         if !Identity::verify_strict(&verifier_key, &self.signing_bytes(), &signature) {
             return Err(CoSignVerifyError::BadSignature);
         }
@@ -697,9 +693,7 @@ pub enum CoSignTransportError {
     Malformed,
 }
 
-pub fn encode_transport(
-    message: &CoSignTransportMessage,
-) -> Result<Vec<u8>, CoSignTransportError> {
+pub fn encode_transport(message: &CoSignTransportMessage) -> Result<Vec<u8>, CoSignTransportError> {
     let bytes = serde_json::to_vec(message)
         .map_err(|error| CoSignTransportError::Serialization(error.to_string()))?;
     if bytes.len() > MAX_COSIGN_MESSAGE_BYTES {
@@ -741,8 +735,7 @@ impl CoSignService {
     }
 
     fn prune(&mut self, now_unix: u64) {
-        self.seen_requests
-            .retain(|_, expires| *expires >= now_unix);
+        self.seen_requests.retain(|_, expires| *expires >= now_unix);
         self.co_signed_entries
             .retain(|_, (_, expires)| *expires >= now_unix);
     }
@@ -809,8 +802,7 @@ impl CoSignService {
             if !sender.eq_ignore_ascii_case(&request.requester) {
                 return reject(
                     CoSignRejectReason::RequesterMismatch,
-                    "transport sender is not the requester named in the signed request"
-                        .to_string(),
+                    "transport sender is not the requester named in the signed request".to_string(),
                 );
             }
         }
@@ -1096,12 +1088,7 @@ mod tests {
         .unwrap()
     }
 
-    fn request(
-        node: &Identity,
-        verifier: &Identity,
-        nonce: u8,
-        now: u64,
-    ) -> CoSignRequest {
+    fn request(node: &Identity, verifier: &Identity, nonce: u8, now: u64) -> CoSignRequest {
         CoSignRequest::create(
             node,
             self_receipt(node),
@@ -1158,7 +1145,10 @@ mod tests {
         // Original self signature preserved, second signature added,
         // labels still testnet/not-paid/not-spendable.
         assert_eq!(cosigned.receipt, req.receipt);
-        assert_eq!(cosigned.receipt.verifier_kind, VerifierKind::SelfLocalUnapproved);
+        assert_eq!(
+            cosigned.receipt.verifier_kind,
+            VerifierKind::SelfLocalUnapproved
+        );
         assert_eq!(cosigned.co_signer, verifier.public.awe_id.to_hex());
         assert_eq!(cosigned.network, "testnet");
         assert_eq!(cosigned.payout_status, "accrued_testnet_only_not_paid");
@@ -1205,15 +1195,11 @@ mod tests {
         // Exact replay of the same signed request.
         let rejection = rejected(service.handle(&req, &verifier, &registry, None, None, 6_120));
         assert_eq!(rejection.reason_code, CoSignRejectReason::ReplayedRequest);
-        assert_eq!(
-            rejection.verify(&verifier.public.public_key, 6_120),
-            Ok(())
-        );
+        assert_eq!(rejection.verify(&verifier.public.public_key, 6_120), Ok(()));
         // A fresh request for the same entry is also refused: one
         // period gets one co-signature from this verifier.
         let fresh = request(&node, &verifier, 2, 6_130);
-        let rejection =
-            rejected(service.handle(&fresh, &verifier, &registry, None, None, 6_140));
+        let rejection = rejected(service.handle(&fresh, &verifier, &registry, None, None, 6_140));
         assert_eq!(rejection.reason_code, CoSignRejectReason::AlreadyCoSigned);
         // Replay memory survives serialization (restart).
         let restored: CoSignService =
@@ -1231,9 +1217,11 @@ mod tests {
         // Unknown: empty registry, no book.
         let registry = VerifierRegistry::install(&founder, 0);
         let mut service = CoSignService::new();
-        let rejection =
-            rejected(service.handle(&req, &verifier, &registry, None, None, 6_110));
-        assert_eq!(rejection.reason_code, CoSignRejectReason::VerifierNotApproved);
+        let rejection = rejected(service.handle(&req, &verifier, &registry, None, None, 6_110));
+        assert_eq!(
+            rejection.reason_code,
+            CoSignRejectReason::VerifierNotApproved
+        );
         // Pending: candidate-signed request submitted, not approved.
         let mut book = EnrollmentBook::new();
         book.submit(
@@ -1242,35 +1230,22 @@ mod tests {
             6_000,
         )
         .unwrap();
-        let rejection = rejected(service.handle(
-            &req,
-            &verifier,
-            &registry,
-            Some(&book),
-            None,
-            6_110,
-        ));
+        let rejection =
+            rejected(service.handle(&req, &verifier, &registry, Some(&book), None, 6_110));
         assert_eq!(rejection.reason_code, CoSignRejectReason::VerifierPending);
         // Rejected by the founder.
         let request_id = book.records()[0].request.request_id.clone();
         book.reject(&request_id, &founder, &registry, "not ready", 6_050)
             .unwrap();
-        let rejection = rejected(service.handle(
-            &req,
-            &verifier,
-            &registry,
-            Some(&book),
-            None,
-            6_110,
-        ));
+        let rejection =
+            rejected(service.handle(&req, &verifier, &registry, Some(&book), None, 6_110));
         assert_eq!(rejection.reason_code, CoSignRejectReason::VerifierRejected);
         // Approved then retired.
         let mut registry = approved_registry(&founder, &verifier);
         registry
             .retire(&founder, &verifier.public.public_key, 6_080)
             .unwrap();
-        let rejection =
-            rejected(service.handle(&req, &verifier, &registry, None, None, 6_110));
+        let rejection = rejected(service.handle(&req, &verifier, &registry, None, None, 6_110));
         assert_eq!(rejection.reason_code, CoSignRejectReason::VerifierRetired);
         // None of the refusals recorded replay/entry state.
         assert_eq!(service.seen_requests(), 0);
@@ -1299,8 +1274,7 @@ mod tests {
         // …and a request addressed to another verifier is refused
         // by this one, signed.
         let req = request(&node, &other, 1, 6_100);
-        let rejection =
-            rejected(service.handle(&req, &verifier, &registry, None, None, 6_110));
+        let rejection = rejected(service.handle(&req, &verifier, &registry, None, None, 6_110));
         assert_eq!(
             rejection.reason_code,
             CoSignRejectReason::WrongTargetVerifier
@@ -1329,8 +1303,7 @@ mod tests {
         // Attacker re-signs the request with their own key.
         let mut forged = request(&node, &verifier, 1, 6_100);
         forged.signature = hex::encode(attacker.sign(&forged.signing_bytes()));
-        let rejection =
-            rejected(service.handle(&forged, &verifier, &registry, None, None, 6_110));
+        let rejection = rejected(service.handle(&forged, &verifier, &registry, None, None, 6_110));
         assert_eq!(rejection.reason_code, CoSignRejectReason::RequestInvalid);
         // Tampered receipt amounts inside a genuine request.
         let mut tampered = request(&node, &verifier, 2, 6_100);
@@ -1377,14 +1350,7 @@ mod tests {
         let checker_registry = VerifierRegistry::install(&founder, 0);
         let req = request(&node, &verifier, 1, 6_100);
         let mut service = CoSignService::new();
-        let cosigned = co_signed(service.handle(
-            &req,
-            &verifier,
-            &own_registry,
-            None,
-            None,
-            6_110,
-        ));
+        let cosigned = co_signed(service.handle(&req, &verifier, &own_registry, None, None, 6_110));
         assert_eq!(cosigned.verify_co_signature(6_120), Ok(()));
         assert_eq!(
             cosigned.verify_network(&checker_registry, 6_120),
@@ -1441,14 +1407,7 @@ mod tests {
         let registry = approved_registry(&founder, &verifier);
         let req = request(&node, &verifier, 1, 6_100);
         let mut service = CoSignService::new();
-        let cosigned = co_signed(service.handle(
-            &req,
-            &verifier,
-            &registry,
-            None,
-            None,
-            6_110,
-        ));
+        let cosigned = co_signed(service.handle(&req, &verifier, &registry, None, None, 6_110));
         let mut store = CoSignedReceiptStore::new();
         // Unapproved checker registry imports nothing.
         let empty = VerifierRegistry::install(&founder, 0);
@@ -1460,10 +1419,7 @@ mod tests {
         store
             .import_network_verified(cosigned.clone(), &registry, 6_120)
             .unwrap();
-        assert_eq!(
-            store.for_entry(&req.receipt.entry_id),
-            Some(&cosigned)
-        );
+        assert_eq!(store.for_entry(&req.receipt.entry_id), Some(&cosigned));
         assert_eq!(
             store.import_network_verified(cosigned, &registry, 6_130),
             Err(CoSignVerifyError::AlreadyCoSigned)

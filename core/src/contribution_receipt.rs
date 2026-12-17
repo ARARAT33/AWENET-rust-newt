@@ -331,13 +331,12 @@ impl ContributionReceipt {
         if now_unix > self.expires_at_unix || self.expires_at_unix <= self.issued_at_unix {
             return Err(ReceiptVerifyError::Expired);
         }
-        let verifier_key = decode_key(&self.verifier_public_key)
-            .ok_or(ReceiptVerifyError::BadSignature)?;
+        let verifier_key =
+            decode_key(&self.verifier_public_key).ok_or(ReceiptVerifyError::BadSignature)?;
         if AweId::from_public_key(&verifier_key).to_hex() != self.verifier {
             return Err(ReceiptVerifyError::VerifierIdMismatch);
         }
-        let node_key =
-            decode_key(&self.node_public_key).ok_or(ReceiptVerifyError::BadSignature)?;
+        let node_key = decode_key(&self.node_public_key).ok_or(ReceiptVerifyError::BadSignature)?;
         if AweId::from_public_key(&node_key).to_hex() != self.node {
             return Err(ReceiptVerifyError::NodeIdMismatch);
         }
@@ -396,15 +395,13 @@ impl ContributionReceipt {
         if self.verifier_kind != VerifierKind::NetworkEnrolled {
             return Err(NetworkVerifyError::SelfSigned);
         }
-        let verifier_key = decode_key(&self.verifier_public_key)
-            .ok_or(ReceiptVerifyError::BadSignature)?;
+        let verifier_key =
+            decode_key(&self.verifier_public_key).ok_or(ReceiptVerifyError::BadSignature)?;
         match registry.certificate(&verifier_key) {
             None => return Err(NetworkVerifyError::VerifierNotApproved),
             Some(certificate) => match certificate.status_at(now_unix) {
                 CertificateStatus::Active => {}
-                CertificateStatus::Retired => {
-                    return Err(NetworkVerifyError::VerifierRetired)
-                }
+                CertificateStatus::Retired => return Err(NetworkVerifyError::VerifierRetired),
                 CertificateStatus::Expired | CertificateStatus::LegacyNoExpiry => {
                     return Err(NetworkVerifyError::VerifierCertificateExpired)
                 }
@@ -849,7 +846,11 @@ mod tests {
             Err(NetworkVerifyError::VerifierCertificateExpired)
         );
         registry
-            .renew(&founder, &verifier.public.public_key, receipt.expires_at_unix)
+            .renew(
+                &founder,
+                &verifier.public.public_key,
+                receipt.expires_at_unix,
+            )
             .unwrap();
         assert_eq!(
             receipt.verify_network(&registry, receipt.expires_at_unix + 1),

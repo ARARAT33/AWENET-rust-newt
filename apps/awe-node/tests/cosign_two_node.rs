@@ -120,8 +120,7 @@ fn wait_healthy(node: &NodeGuard, label: &str) {
                 .as_bytes(),
             );
             let mut body = String::new();
-            if stream.read_to_string(&mut body).is_ok() && body.contains(r#""status":"healthy""#)
-            {
+            if stream.read_to_string(&mut body).is_ok() && body.contains(r#""status":"healthy""#) {
                 return;
             }
         }
@@ -198,8 +197,11 @@ fn two_nodes_remote_verifier_cosigns_over_peer_transport_loopback() {
     // self-signed receipt: honestly not network-verified.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let (status, accrued) =
-            post_json(&contributor.ui_addr, "/api/contribution/accrue", &serde_json::json!({}));
+        let (status, accrued) = post_json(
+            &contributor.ui_addr,
+            "/api/contribution/accrue",
+            &serde_json::json!({}),
+        );
         if status.contains("200") {
             assert_eq!(accrued["network"], "testnet");
             assert_eq!(accrued["is_spendable_balance"], false);
@@ -211,8 +213,11 @@ fn two_nodes_remote_verifier_cosigns_over_peer_transport_loopback() {
         );
         std::thread::sleep(Duration::from_millis(300));
     }
-    let (status, settled) =
-        post_json(&contributor.ui_addr, "/api/contribution/settle", &serde_json::json!({}));
+    let (status, settled) = post_json(
+        &contributor.ui_addr,
+        "/api/contribution/settle",
+        &serde_json::json!({}),
+    );
     assert!(status.contains("200"), "{status} {settled}");
     assert_eq!(settled["network_verified"], false);
     assert_eq!(settled["verifier_kind"], "self_local_unapproved");
@@ -284,8 +289,7 @@ fn two_nodes_remote_verifier_cosigns_over_peer_transport_loopback() {
     assert_eq!(co_signed["payout_status"], "accrued_testnet_only_not_paid");
     assert_eq!(co_signed["is_spendable_balance"], false);
     assert_eq!(
-        co_signed["cosigned_receipt"]["receipt"]["verifier_kind"],
-        "self_local_unapproved",
+        co_signed["cosigned_receipt"]["receipt"]["verifier_kind"], "self_local_unapproved",
         "the original self signature is preserved under the co-signature"
     );
     let saved_request = co_signed["request"].clone();

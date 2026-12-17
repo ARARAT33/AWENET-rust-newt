@@ -21,8 +21,7 @@ fn main() {
         .as_secs() as i64;
     let account_root = Identity::generate(Username::new("account-root".to_string()).unwrap());
     let peer = Identity::generate(Username::new("awenet-peer".to_string()).unwrap());
-    let manifest =
-        build_awenet_account_manifest(&account_root, &peer, &["relay"], now, 3600)
-            .expect("manifest build must succeed with fresh keys");
+    let manifest = build_awenet_account_manifest(&account_root, &peer, &["relay"], now, 3600)
+        .expect("manifest build must succeed with fresh keys");
     println!("{}", serde_json::to_string_pretty(&manifest).unwrap());
 }
