@@ -302,3 +302,58 @@ No Rust source change was made in this run. The execution container has Git and 
 ## 2026-12-16 — Run 58
 
 Main-only source audit of commit [a80b923](https://github.com/ARARAT33/AWENET/commit/a80b92365d4dd62875f27a7f9bbbb42b738cd17c). The pending-storage tracker is now partially wired into upload/download-request/repair and peer-bound upload/repair ACK validation, but remote transfer responses still never populate `PendingShards`; ACK operation guards, bounded pending maps, push-route CSPRNG IDs, verified-placement manifests and truthful upload status remain open. Workspace CI and Format Check failed at rustfmt, so Rust tests/build/product-smoke/Clippy were skipped. Six cross-platform package builds and the architecture/frontend jobs passed. Security Audit remains failed on RUSTSEC-2026-0620 and stale Cargo.lock. Additional finding: economy/ledger snapshots still use direct `fs::write`. Full evidence and next acceptance criteria: [AI-DEVELOPMENT-LOG-2026-12-16.md](AI-DEVELOPMENT-LOG-2026-12-16.md).
+
+
+## 2026-12-17 — Run 59: authenticated messenger delivery ACK (truthful "delivered")
+
+### Baseline audit (main head fb3d061, merge of PR #165)
+
+PR #165 closed most of the 2026-12-16 acceptance slice: the rustfmt blocker,
+push-route CSPRNG request IDs, dispatcher ACK gating and bounds
+(insert_pending_bounded / prune_expired_pending / MAX_PENDING_*), transfer
+response correlation into the bounded PendingShards map, atomic
+save_manifest usage on the upload path, and a three-node remote-only
+storage recovery test (three_node_remote_only_storage_recovery in
+apps/awe-node/tests/product_smoke.rs). economy_api.rs no longer contains a
+direct std::fs::write. CI status of the merge commit could not be read in
+this run: the GitHub connector exposes no Actions/workflow-run tools.
+
+### Remaining gap addressed: messenger delivery truthfulness
+
+Source audit confirmed the recorded gap: /api/messenger/send reported state
+"sent" on a successful transport send, the receiver logged "delivered"
+locally, and no remote acknowledgement existed. Commit f9d68e4
+(https://github.com/ARARAT33/AWENET/commit/f9d68e4c9fbdcfc13930e6d34efc264462afa04c)
+adds a real, authenticated recipient delivery ACK:
+
+- New bounded PendingMessengerAcks correlation map (4096 entries,
+  PENDING_RESPONSE_TTL_SECS pruning, one-use consumption), mirroring the
+  storage response maps.
+- accept_messenger_ack correlates an inbound awe.messenger.ack.v1 frame
+  only when its claimed sender equals the transport-authenticated peer and
+  the message ID is well-formed; wrong-peer, malformed, non-hex, duplicate
+  and replayed ACKs are rejected; expired entries are pruned before
+  correlation.
+- The receiver dispatcher answers each stored non-silent one-to-one message
+  with an ACK frame carrying the local node's UID as sender.
+- The sender registers the correlation entry, waits up to 5 s, and reports
+  state "delivered" only after that authenticated ACK; otherwise it stays
+  "sent" with delivery "unacknowledged". Channel fallback deliveries
+  (silent) do not request or consume ACKs.
+- 5 unit tests in messenger_ack_tests: sender binding, one-use replay
+  rejection, malformed-frame rejection, bound enforcement, TTL pruning.
+
+### Honest limits
+
+- No local Rust toolchain in this container; no local build/test was run.
+  The commit was pushed directly to main with CI pending, and no CI pass is
+  claimed. rustfmt-style was applied by hand (all inserted lines within the
+  100-column limit; brace balance unchanged), but CI is the only validator.
+- Node-to-node content is still hop-encrypted only: the plaintext text
+  field inside the awe.messenger.v1 envelope remains, and the core
+  MessageEnvelope/Session E2E primitive is still not wired into the API.
+  User-to-user E2E encryption is the next messenger slice, after this
+  change validates on CI.
+- Read receipts, offline retry queues and attachment transfer are still
+  unimplemented; delivery here means the recipient node acknowledged
+  storage, not that a human read the message.
