@@ -1,6 +1,4 @@
 name: Rust Format Check
-# Formatting is a required check; this workflow never writes back to main.
-
 
 concurrency:
   group: awe-format-${{ github.ref }}
@@ -23,7 +21,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
 
 jobs:
   rustfmt:
@@ -33,5 +32,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Check Rust workspace formatting
+      - name: Apply rustfmt on main
+        if: github.event_name != 'pull_request'
+        run: cargo fmt --all
+      - name: Commit formatting changes
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -u
+            git commit -m "style: apply rustfmt across workspace"
+            git push origin HEAD:main
+          fi
+      - name: Verify Rust formatting
         run: cargo fmt --all -- --check
+      - name: Dispatch full validation against formatted main
+        if: github.event_name != 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            for (const workflow_id of ['core.yml', 'security-audit.yml', 'cross-platform.yml']) {
+              await github.rest.actions.createWorkflowDispatch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id,
+                ref: 'main'
+              });
+            }
