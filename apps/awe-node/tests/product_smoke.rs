@@ -1714,16 +1714,73 @@ fn three_node_product_smoke() {
             message.contains(r#""status":"sent""#),
             "messenger send: {message}"
         );
+        // Direct messages must be end-to-end sealed, never plaintext
+        // inside the hop-encrypted transport.
+        assert!(
+            message.contains(r#""e2e":true"#),
+            "messenger send must report e2e: {message}"
+        );
         let message_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let received = get("127.0.0.1:46202", "/api/messenger");
             if received.contains("AWEP2P-E2E-MESSENGER")
                 && received.contains(r#""state":"delivered""#)
+                && received.contains(r#""e2e":true"#)
+                && received.contains(r#""direct_message_plaintext_fallback":false"#)
             {
                 break;
             }
             if Instant::now() >= message_deadline {
                 panic!("messenger delivery not observed: {received}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        // Forward-secrecy prekeys: request node2's bundle, wait until
+        // node1 stores the verified bundle, then the next DM must be
+        // prekey-sealed and delivered as forward-secret.
+        let prekey_request = post(
+            "127.0.0.1:46201",
+            "/api/messenger/prekeys/request",
+            &format!(r#"{{"recipient":"{node2_id}"}}"#),
+        );
+        assert!(
+            prekey_request.contains(r#""status":"requested""#),
+            "prekey request: {prekey_request}"
+        );
+        let bundle_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let prekeys = get("127.0.0.1:46201", "/api/messenger/prekeys");
+            if prekeys.contains(&node2_id)
+                && prekeys.contains(r#""peer_bundles_known":1"#)
+            {
+                break;
+            }
+            if Instant::now() >= bundle_deadline {
+                panic!("prekey bundle not stored: {prekeys}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let fs_message = post(
+            "127.0.0.1:46201",
+            "/api/messenger/send",
+            &format!(r#"{{"recipient":"{node2_id}","text":"AWEP2P-FORWARD-SECRET"}}"#),
+        );
+        assert!(
+            fs_message.contains(r#""forward_secrecy":true"#)
+                && fs_message.contains("awe.messenger.e2e.prekey.v1"),
+            "prekey DM must report forward secrecy: {fs_message}"
+        );
+        let fs_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let received = get("127.0.0.1:46202", "/api/messenger");
+            if received.contains("AWEP2P-FORWARD-SECRET")
+                && received.contains(r#""forward_secrecy":true"#)
+            {
+                break;
+            }
+            if Instant::now() >= fs_deadline {
+                panic!("forward-secret delivery not observed: {received}");
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -1755,24 +1812,131 @@ fn three_node_product_smoke() {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        // Explicit plaintext request is refused, never downgraded:
+        // the unified group scheme has no plaintext fallback.
+        let plaintext_send = post(
+            "127.0.0.1:46201",
+            "/api/groups/send",
+            &format!(r#"{{"group_id":"{group_id}","text":"AWEP2P-PLAINTEXT-GROUP","e2e":false}}"#),
+        );
+        assert!(
+            plaintext_send.contains("plaintext group send is disabled")
+                && plaintext_send.contains(r#""plaintext_fallback":false"#)
+                && !plaintext_send.contains(r#""status":"sent""#),
+            "e2e:false must be refused: {plaintext_send}"
+        );
         let group_send = post(
             "127.0.0.1:46201",
             "/api/groups/send",
-            &format!(r#"{{"group_id":"{group_id}","text":"AWEP2P-E2E-GROUP"}}"#),
+            &format!(r#"{{"group_id":"{group_id}","text":"AWEP2P-E2E-GROUP","e2e":true}}"#),
         );
         assert!(
             group_send.contains(r#""status":"sent""#)
-                && group_send.contains(r#""delivered_members":1"#),
-            "group send did not reach a member: {group_send}"
+                && group_send.contains(r#""delivered_members":1"#)
+                && group_send.contains(r#""e2e":true"#)
+                && group_send.contains("awe.group.e2e.v1")
+                && group_send.contains(r#""plaintext_fallback":false"#)
+                && group_send.contains(r#""key_distributed_members":1"#),
+            "group send must be sender-key E2E with key distribution: {group_send}"
         );
         let group_message_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let groups = get("127.0.0.1:46202", "/api/groups");
-            if groups.contains("AWEP2P-E2E-GROUP") {
+            if groups.contains("AWEP2P-E2E-GROUP") && groups.contains(r#""e2e":true"#) {
+                // Per-group E2E key state: receiver knows Alice's
+                // sender chain and has no own chain yet; the refused
+                // plaintext text never arrived.
+                assert!(
+                    groups.contains(r#""known_sender_keys":1"#)
+                        && groups.contains(r#""own_epoch":null"#)
+                        && !groups.contains("AWEP2P-PLAINTEXT-GROUP"),
+                    "per-group e2e state / plaintext leak: {groups}"
+                );
                 break;
             }
             if Instant::now() >= group_message_deadline {
                 panic!("group message not observed: {groups}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        // Membership change rotates the sender epoch: removing node2
+        // drops its local group state, a send then delivers to nobody,
+        // and re-adding redistributes the new epoch so node2 reads again.
+        let remove_member = post(
+            "127.0.0.1:46201",
+            "/api/groups/members",
+            &format!(r#"{{"group_id":"{group_id}","remove":["{node2_id}"]}}"#),
+        );
+        assert!(
+            remove_member.contains(r#""status":"updated""#)
+                && remove_member.contains(r#""epoch_rotated":true"#)
+                && remove_member.contains(r#""epoch":2"#),
+            "member removal must rotate epoch: {remove_member}"
+        );
+        let removed_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let groups = get("127.0.0.1:46202", "/api/groups");
+            if !groups.contains(group_id) {
+                break;
+            }
+            if Instant::now() >= removed_deadline {
+                panic!("removed member kept group state: {groups}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let solo_send = post(
+            "127.0.0.1:46201",
+            "/api/groups/send",
+            &format!(r#"{{"group_id":"{group_id}","text":"AWEP2P-GROUP-AFTER-REMOVAL"}}"#),
+        );
+        assert!(
+            solo_send.contains(r#""delivered_members":0"#)
+                && solo_send.contains(r#""key_distributed_members":0"#)
+                && solo_send.contains(r#""epoch":2"#),
+            "send after removal must reach nobody: {solo_send}"
+        );
+        let readd_member = post(
+            "127.0.0.1:46201",
+            "/api/groups/members",
+            &format!(r#"{{"group_id":"{group_id}","add":["{node2_id}"]}}"#),
+        );
+        assert!(
+            readd_member.contains(r#""status":"updated""#) && readd_member.contains(r#""epoch":3"#),
+            "re-adding must rotate again: {readd_member}"
+        );
+        let rejoin_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let groups = get("127.0.0.1:46202", "/api/groups");
+            if groups.contains(group_id) {
+                break;
+            }
+            if Instant::now() >= rejoin_deadline {
+                panic!("re-added member did not regain group: {groups}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let rejoined_send = post(
+            "127.0.0.1:46201",
+            "/api/groups/send",
+            &format!(r#"{{"group_id":"{group_id}","text":"AWEP2P-GROUP-REJOINED"}}"#),
+        );
+        assert!(
+            rejoined_send.contains(r#""delivered_members":1"#)
+                && rejoined_send.contains(r#""key_distributed_members":1"#)
+                && rejoined_send.contains(r#""epoch":3"#),
+            "rejoined send must distribute new epoch: {rejoined_send}"
+        );
+        let rejoined_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let groups = get("127.0.0.1:46202", "/api/groups");
+            if groups.contains("AWEP2P-GROUP-REJOINED")
+                && !groups.contains("AWEP2P-GROUP-AFTER-REMOVAL")
+            {
+                break;
+            }
+            if Instant::now() >= rejoined_deadline {
+                panic!("rejoined message not observed or removal leak: {groups}");
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -2455,9 +2619,14 @@ fn three_node_product_smoke() {
                 "verifier enrollment failed: {enrolled}"
             );
         }
+        // Trailing-slash form: the economy handler runs it, so
+        // the immediate-announce gate must recognize it too (it
+        // used to compare the raw target exactly and skip the
+        // announce for this form). The window must still reach
+        // the peers below.
         let window = post(
             "127.0.0.1:46201",
-            "/api/founder/verifier/window",
+            "/api/founder/verifier/window/",
             r#"{"period_secs":10}"#,
         );
         assert!(
@@ -2925,6 +3094,48 @@ fn product_runtime_follower_uses_pinned_founder_snapshot_and_hot_reloads() {
             pending_users.starts_with("HTTP/1.1 503 Service Unavailable")
                 && pending_users.contains("network_control_bootstrap_pending"),
             "registry APIs must remain unavailable while the stale topology is being repaired: {pending_users}"
+        );
+
+        // Bootstrap pending must not mask method honesty: a wrong
+        // method on a known gated route is the same 405 + Allow it
+        // gets after bootstrap, and an unknown path under a gated
+        // prefix is a plain 404 — neither is a bootstrap 503.
+        for (request_line, allow) in [
+            ("DELETE /api/network/topology", "GET"),
+            ("DELETE /api/users", "GET"),
+            ("GET /api/auth/login", "POST"),
+        ] {
+            let raw = request_raw(
+                &replay_ui_addr,
+                &format!(
+                    "{request_line} HTTP/1.1\r\nHost: {replay_ui_addr}\r\nConnection: close\r\n\r\n"
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 405 Method Not Allowed"),
+                "{request_line} while bootstrap pending must return 405, not 503: {raw}"
+            );
+            let header = format!("\r\nAllow: {allow}\r\n");
+            assert!(
+                raw.contains(&header),
+                "{request_line} must carry {header:?}: {raw}"
+            );
+            assert!(
+                !raw.contains("bootstrap_pending"),
+                "{request_line} must not claim bootstrap pending: {raw}"
+            );
+        }
+        let unknown_gated = request_raw(
+            &replay_ui_addr,
+            &format!(
+                "GET /api/auth/nope HTTP/1.1\r\nHost: {replay_ui_addr}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert!(
+            unknown_gated.starts_with("HTTP/1.1 404 Not Found")
+                && !unknown_gated.contains("\r\nAllow:")
+                && !unknown_gated.contains("bootstrap_pending"),
+            "unknown path under a gated prefix must stay 404 while bootstrap pending: {unknown_gated}"
         );
 
         let checkpoint_payload: serde_json::Value = serde_json::from_slice(
@@ -4017,4 +4228,1191 @@ fn three_node_remote_only_storage_recovery() {
     }
     let _ = fs::remove_dir_all(&root);
     result.expect("remote-only storage recovery test failed");
+}
+
+#[test]
+fn manifest_replication_ack_round_trip() {
+    // Live proof of manifest auto-replication + ACK protocol (three
+    // nodes, because storage put requires three distinct storage
+    // nodes): node 1 stores a file and must auto-replicate the manifest
+    // to both remote placement nodes, reporting confirmed:true only via
+    // each peer's import ACK bound to the exact manifest bytes. A later
+    // explicit replication must confirm as "already_present" and never
+    // overwrite the imported copy.
+    let bin = PathBuf::from(env::var_os("CARGO_BIN_EXE_awe-node").expect("binary path"));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "awenet-manifest-ack-{}-{nonce}",
+        std::process::id()
+    ));
+    let dirs = [root.join("n1"), root.join("n2"), root.join("n3")];
+    for dir in &dirs {
+        fs::create_dir_all(dir).expect("create data dir");
+    }
+    let listen_ports = [
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+    ];
+    let ui_ports = [
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+        reserve_loopback_port(),
+    ];
+    let ui = |index: usize| format!("127.0.0.1:{}", ui_ports[index]);
+
+    let mut children = Vec::new();
+    let mut node_logs = Vec::new();
+    for index in 0..3 {
+        let (child, log) = spawn_node(&bin, &dirs[index], listen_ports[index], ui_ports[index]);
+        children.push(child);
+        node_logs.push(log);
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for index in 0..3 {
+            wait_for_health(&ui(index));
+        }
+        for peer in [1usize, 2] {
+            let response = post(
+                &ui(0),
+                &format!("/api/connect?address=127.0.0.1%3A{}", listen_ports[peer]),
+                "{}",
+            );
+            assert!(
+                response.contains(r#""status":"connecting""#),
+                "connect node1 -> node{}: {response}",
+                peer + 1
+            );
+        }
+        // Wait until node 1 knows node 2 as a peer with an active
+        // connection; capture node 2's awe_id for the replicate call.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let peer_id = loop {
+            let status: serde_json::Value =
+                serde_json::from_str(&get(&ui(0), "/api/status")).expect("status JSON");
+            let node2_addr = format!("127.0.0.1:{}", listen_ports[1]);
+            let peer = status["peers"].as_array().and_then(|peers| {
+                peers.iter().find_map(|p| {
+                    if p["address"].as_str() == Some(node2_addr.as_str()) {
+                        p["awe_id"].as_str().map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+            });
+            if status["active_connections"] == 2 {
+                if let Some(peer_id) = peer {
+                    break peer_id;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "node1 did not connect to both peers: {status}\n--- node1 log ---\n{}",
+                node_log_tail(&node_logs[0], 600)
+            );
+            thread::sleep(Duration::from_millis(200));
+        };
+        assert_eq!(peer_id.len(), 64, "peer awe_id must be 64 hex: {peer_id}");
+
+        let payload: Vec<u8> = (0..2048u32)
+            .map(|i| ((i * 17 + i / 5 + 7) % 251) as u8)
+            .collect();
+        let data_hex = payload
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let stored: serde_json::Value = serde_json::from_str(&post(
+            &ui(0),
+            "/api/storage/put",
+            &format!(r#"{{"filename":"ack-round-trip.bin","data_hex":"{data_hex}"}}"#),
+        ))
+        .expect("storage put JSON");
+        assert_eq!(stored["status"], "stored", "storage put: {stored}");
+        let file_id = stored["file_id"]
+            .as_str()
+            .expect("file_id in storage put response")
+            .to_string();
+
+        // Auto-replication: put must report one ACK-confirmed manifest
+        // delivery per remote placement node (nodes 2 and 3), and node 2
+        // must already durably hold the manifest without any explicit
+        // replicate call.
+        let replication = stored["manifest_replication"]
+            .as_array()
+            .expect("manifest_replication array in put response");
+        assert_eq!(replication.len(), 2, "auto-replication targets: {stored}");
+        assert!(
+            replication.iter().all(|r| r["confirmed"] == true),
+            "every auto-replication must be ACK-confirmed: {stored}\n--- node2 log ---\n{}",
+            node_log_tail(&node_logs[1], 600)
+        );
+        assert_eq!(stored["manifest_replication_confirmed"], 2);
+        let peer_manifest = dirs[1]
+            .join("storage")
+            .join("manifests")
+            .join(format!("{file_id}.json"));
+        assert!(
+            peer_manifest.is_file(),
+            "node2 must hold the auto-replicated manifest"
+        );
+        let imported = fs::read(&peer_manifest).expect("read imported manifest");
+
+        let replicate_body =
+            format!(r#"{{"recipient":"{peer_id}","file_id":"{file_id}"}}"#);
+        let first: serde_json::Value = serde_json::from_str(&post(
+            &ui(0),
+            "/api/storage/manifests/replicate",
+            &replicate_body,
+        ))
+        .expect("replicate JSON");
+        assert_eq!(first["status"], "sent", "first replicate: {first}");
+        assert_eq!(
+            first["confirmed"], true,
+            "first replicate must be ACK-confirmed: {first}\n--- node2 log ---\n{}",
+            node_log_tail(&node_logs[1], 600)
+        );
+        assert_eq!(
+            first["ack_status"], "already_present",
+            "explicit replicate after auto-replication: {first}"
+        );
+
+        // Second replication: peer already holds it, ACK says so, and the
+        // stored copy is byte-identical (never overwritten).
+        let second: serde_json::Value = serde_json::from_str(&post(
+            &ui(0),
+            "/api/storage/manifests/replicate",
+            &replicate_body,
+        ))
+        .expect("second replicate JSON");
+        assert_eq!(second["status"], "sent", "second replicate: {second}");
+        assert_eq!(
+            second["confirmed"], true,
+            "second replicate must be ACK-confirmed: {second}"
+        );
+        assert_eq!(
+            second["ack_status"], "already_present",
+            "second replicate ack_status: {second}"
+        );
+        assert_eq!(
+            fs::read(&peer_manifest).expect("re-read imported manifest"),
+            imported,
+            "already-present replication must not overwrite the manifest"
+        );
+    }));
+
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = fs::remove_dir_all(&root);
+    result.expect("manifest ACK round-trip test failed");
+}
+
+#[test]
+fn identity_peers_registry_persists_across_connections() {
+    // Regression: peer_identities state was created fresh per UI
+    // connection, so POST /api/identity/announcement reported "recorded"
+    // and GET /api/identity/peers on the next connection was always
+    // empty. The registry must be shared, and each entry must embed the
+    // full signed announcement so consumers (33ID peers adapter) can
+    // re-verify the signature instead of trusting a summary.
+    let bin = PathBuf::from(env::var_os("CARGO_BIN_EXE_awe-node").expect("binary path"));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "awenet-identity-peers-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).expect("create data dir");
+    let listen = reserve_loopback_port();
+    let ui_port = reserve_loopback_port();
+    let ui = format!("127.0.0.1:{ui_port}");
+    let (mut child, _log) = spawn_node(&bin, &root, listen, ui_port);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for_health(&ui);
+        let announcement = get(&ui, "/api/identity/announcement");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&announcement).expect("announcement JSON");
+        let identity_id = parsed["identityId"]
+            .as_str()
+            .expect("announcement identityId")
+            .to_string();
+        let recorded: serde_json::Value = serde_json::from_str(&post(
+            &ui,
+            "/api/identity/announcement",
+            &announcement,
+        ))
+        .expect("record JSON");
+        assert_eq!(recorded["status"], "recorded", "record: {recorded}");
+
+        // Two separate connections must both see the recorded peer, with
+        // the embedded announcement carrying its signature.
+        for attempt in 0..2 {
+            let peers: serde_json::Value =
+                serde_json::from_str(&get(&ui, "/api/identity/peers")).expect("peers JSON");
+            let entries = peers["peers"].as_array().expect("peers array");
+            assert_eq!(
+                entries.len(),
+                1,
+                "peers attempt {attempt} must list the recorded peer: {peers}"
+            );
+            assert_eq!(entries[0]["identityId"], identity_id);
+            assert_eq!(entries[0]["status"], "local-unapproved");
+            assert_eq!(
+                entries[0]["announcement"]["identityId"], identity_id,
+                "embedded announcement must match: {peers}"
+            );
+            assert!(
+                entries[0]["announcement"]["signature"]
+                    .as_str()
+                    .is_some_and(|sig| !sig.is_empty()),
+                "embedded announcement must carry its signature: {peers}"
+            );
+        }
+        identity_id
+    }));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let identity_id = match result {
+        Ok(identity_id) => identity_id,
+        Err(panic) => {
+            let _ = fs::remove_dir_all(&root);
+            std::panic::resume_unwind(panic);
+        }
+    };
+
+    // The registry is persisted in the data directory, so a restart
+    // on the same data dir reloads (and re-verifies) the recorded
+    // peer instead of starting empty.
+    assert!(
+        root.join("peer-identities.json").is_file(),
+        "peer registry file must exist in the data dir"
+    );
+    let (mut child, _log) = spawn_node(&bin, &root, listen, ui_port);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for_health(&ui);
+        let peers: serde_json::Value =
+            serde_json::from_str(&get(&ui, "/api/identity/peers")).expect("peers JSON");
+        let entries = peers["peers"].as_array().expect("peers array");
+        assert_eq!(
+            entries.len(),
+            1,
+            "recorded peer must survive a node restart: {peers}"
+        );
+        assert_eq!(entries[0]["identityId"], identity_id);
+        assert_eq!(entries[0]["status"], "local-unapproved");
+
+        // Gossip sync: relaying the recorded announcement back is an
+        // idempotent record; a forged sibling is rejected by index
+        // and never recorded; a non-closed shape is refused.
+        let relayed = entries[0]["announcement"].clone();
+        let mut forged = relayed.clone();
+        forged["status"] = "approved".into();
+        let sync: serde_json::Value = serde_json::from_str(&post(
+            &ui,
+            "/api/identity/peers/sync",
+            &serde_json::json!({"announcements": [relayed, forged]}).to_string(),
+        ))
+        .expect("sync JSON");
+        assert_eq!(sync["status"], "synced", "sync: {sync}");
+        assert_eq!(sync["recorded"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sync["rejected"][0]["index"], 1, "sync: {sync}");
+        let bad_shape: serde_json::Value = serde_json::from_str(&post(
+            &ui,
+            "/api/identity/peers/sync",
+            &serde_json::json!({"announcements": [], "approved": true}).to_string(),
+        ))
+        .expect("bad shape JSON");
+        assert_eq!(bad_shape["status"], "error", "bad shape: {bad_shape}");
+        let peers: serde_json::Value =
+            serde_json::from_str(&get(&ui, "/api/identity/peers")).expect("peers JSON");
+        assert_eq!(
+            peers["peers"].as_array().map(Vec::len),
+            Some(1),
+            "forged gossip must not add a peer: {peers}"
+        );
+
+        // Gossip export: exactly the closed {"announcements":[...]}
+        // shape sync accepts (own announcement de-duplicated against
+        // the recorded copy of itself), every entry
+        // local-unapproved, relayable verbatim into sync.
+        let export_body = get(&ui, "/api/identity/peers/export");
+        let export: serde_json::Value =
+            serde_json::from_str(&export_body).expect("export JSON");
+        let export_obj = export.as_object().expect("export object");
+        assert_eq!(
+            export_obj.keys().collect::<Vec<_>>(),
+            vec!["announcements"],
+            "export must be the exact closed sync shape: {export}"
+        );
+        let exported = export["announcements"]
+            .as_array()
+            .expect("export announcements");
+        assert_eq!(exported.len(), 1, "export: {export}");
+        assert_eq!(exported[0]["identityId"], identity_id);
+        assert_eq!(exported[0]["status"], "local-unapproved");
+        assert!(
+            exported[0]["signature"]
+                .as_str()
+                .is_some_and(|sig| !sig.is_empty()),
+            "exported announcement must carry its signature: {export}"
+        );
+        let relayed_sync: serde_json::Value = serde_json::from_str(&post(
+            &ui,
+            "/api/identity/peers/sync",
+            &export_body,
+        ))
+        .expect("relayed export sync JSON");
+        assert_eq!(relayed_sync["status"], "synced", "sync: {relayed_sync}");
+        assert_eq!(
+            relayed_sync["recorded"].as_array().map(Vec::len),
+            Some(1),
+            "export body must be accepted by sync verbatim: {relayed_sync}"
+        );
+        assert_eq!(
+            relayed_sync["rejected"].as_array().map(Vec::len),
+            Some(0),
+            "sync: {relayed_sync}"
+        );
+        // Paging past the end is an empty final batch; malformed or
+        // unsupported query parameters fail closed with 400.
+        let paged: serde_json::Value =
+            serde_json::from_str(&get(&ui, "/api/identity/peers/export?offset=1"))
+                .expect("paged export JSON");
+        assert_eq!(
+            paged["announcements"].as_array().map(Vec::len),
+            Some(0),
+            "offset past the end must be an empty batch: {paged}"
+        );
+        for bad_path in [
+            "/api/identity/peers/export?offset=abc",
+            "/api/identity/peers/export?offset=-1",
+            "/api/identity/peers/export?offset=0&offset=1",
+            "/api/identity/peers/export?approved=true",
+        ] {
+            let bad = request_raw(
+                &ui,
+                &format!(
+                    "GET {bad_path} HTTP/1.1\r\nHost: {ui}\r\nConnection: close\r\n\r\n"
+                ),
+            );
+            assert!(
+                bad.starts_with("HTTP/1.1 400 Bad Request"),
+                "bad export query {bad_path} must return 400: {bad}"
+            );
+        }
+    }));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&root);
+    result.expect("identity peers restart persistence test failed");
+}
+
+#[test]
+fn two_node_gossip_relay_over_stream_206() {
+    // Live two-node proof of peer-identity gossip relay (stream
+    // 206): two real node processes connect over the peer
+    // transport, and each must learn the other's own announcement
+    // in GET /api/identity/peers without any HTTP sync call.
+    // Node 1 additionally holds a third party's announcement
+    // (recorded via the HTTP sync endpoint before connecting);
+    // node 2 must learn that third identity too, proving the
+    // relay exports recorded peers, not only the sender itself.
+    // The delta relay tick is 5s, so convergence is expected well
+    // inside the 30s deadline (the old fixed 60s full-resend cycle
+    // could not meet it reliably). Entries must stay
+    // local-unapproved with their signatures embedded: relay
+    // grants no admission or trust. Loopback only; no WAN claim.
+    let bin = PathBuf::from(env::var_os("CARGO_BIN_EXE_awe-node").expect("binary path"));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "awenet-gossip-relay-{}-{nonce}",
+        std::process::id()
+    ));
+    let dirs = [root.join("n1"), root.join("n2")];
+    for dir in &dirs {
+        fs::create_dir_all(dir).expect("create data dir");
+    }
+    let listen_ports = [reserve_loopback_port(), reserve_loopback_port()];
+    let ui_ports = [reserve_loopback_port(), reserve_loopback_port()];
+    let ui = |index: usize| format!("127.0.0.1:{}", ui_ports[index]);
+
+    let mut children = Vec::new();
+    let mut node_logs = Vec::new();
+    for index in 0..2 {
+        let (child, log) = spawn_node(&bin, &dirs[index], listen_ports[index], ui_ports[index]);
+        children.push(child);
+        node_logs.push(log);
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for index in 0..2 {
+            wait_for_health(&ui(index));
+        }
+        let own_id = |index: usize| -> String {
+            let announcement: serde_json::Value =
+                serde_json::from_str(&get(&ui(index), "/api/identity/announcement"))
+                    .expect("announcement JSON");
+            announcement["identityId"]
+                .as_str()
+                .expect("announcement identityId")
+                .to_string()
+        };
+        let node1_id = own_id(0);
+        let node2_id = own_id(1);
+        assert_ne!(node1_id, node2_id);
+
+        // Neither registry knows anyone before connecting.
+        for index in 0..2 {
+            let peers: serde_json::Value =
+                serde_json::from_str(&get(&ui(index), "/api/identity/peers"))
+                    .expect("peers JSON");
+            assert_eq!(
+                peers["peers"].as_array().map(Vec::len),
+                Some(0),
+                "node{} registry must start empty: {peers}",
+                index + 1
+            );
+        }
+
+        // Gossip metrics baseline: before any peer connection the
+        // endpoint must report honest zeroes from the live tracker,
+        // not invented activity.
+        let gossip_metrics = |index: usize| -> serde_json::Value {
+            let raw = request_raw(
+                &ui(index),
+                &format!(
+                    "GET /api/identity/gossip/metrics HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                    ui(index)
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 200 OK"),
+                "gossip metrics node{} must return 200: {raw}",
+                index + 1
+            );
+            serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or(""))
+                .expect("gossip metrics JSON")
+        };
+        for index in 0..2 {
+            let metrics = gossip_metrics(index);
+            assert_eq!(metrics["status"], "ok", "metrics: {metrics}");
+            assert_eq!(
+                metrics["scope"], "this_process_run",
+                "metrics must not claim delivery across restarts: {metrics}"
+            );
+            for field in [
+                "peers_tracked",
+                "keys_pending",
+                "keys_delivered",
+                "keys_skipped",
+                "peers_in_backoff",
+                "sent_keys_total",
+                "ack_keys_settled_total",
+                "ack_keys_unmatched_total",
+                "skipped_keys_total",
+                "send_failures_total",
+            ] {
+                assert_eq!(
+                    metrics[field].as_u64(),
+                    Some(0),
+                    "node{} {field} must start at zero before connecting: {metrics}",
+                    index + 1
+                );
+            }
+        }
+
+        // The metrics route is read-only: POST is an honest 405
+        // naming the allowed method, not a 404.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "POST /api/identity/gossip/metrics HTTP/1.1\r\nHost: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 405 Method Not Allowed"),
+            "POST gossip metrics must return 405: {raw}"
+        );
+        assert!(
+            raw.contains(r#""allow":"GET""#),
+            "405 must name the allowed method: {raw}"
+        );
+        assert!(
+            raw.contains("\r\nAllow: GET\r\n"),
+            "405 must carry the real Allow header: {raw}"
+        );
+
+        // Same honesty for other method-restricted routes:
+        // GET on the POST-only connect route and POST on the
+        // GET-only passkeys route are 405s naming the method.
+        for (request_line, allow) in [
+            ("GET /api/connect", r#""allow":"POST""#),
+            ("POST /api/security/passkeys", r#""allow":"GET""#),
+            // Parameterized routes: user lookup is read-only,
+            // a site reads or unpublishes.
+            ("POST /api/users/abc", r#""allow":"GET""#),
+            ("PUT /api/sites/example.awe", r#""allow":"GET, DELETE""#),
+            // Exact siblings win over the parameterized prefix:
+            // register/publish stay POST-only, so wrong methods
+            // are a 405 naming POST, not the prefix methods. GET
+            // register used to fall into the user-lookup arm and
+            // answer 400 invalid_awe_id while OPTIONS said POST.
+            ("GET /api/users/register", r#""allow":"POST""#),
+            ("DELETE /api/users/register", r#""allow":"POST""#),
+            ("GET /api/sites/publish", r#""allow":"POST""#),
+            ("DELETE /api/sites/publish", r#""allow":"POST""#),
+            // Static assets and formerly method-unrestricted
+            // read routes are GET-only now, not 200 for POST.
+            ("POST /", r#""allow":"GET""#),
+            ("POST /api/status", r#""allow":"GET""#),
+            ("PUT /api/storage", r#""allow":"GET""#),
+            // Economy-prefix routes: wrong method is a 405
+            // naming the real methods, not a 404.
+            ("DELETE /api/awenetwork/tasks", r#""allow":"GET, POST""#),
+            ("GET /api/storefront/orders/3/confirm", r#""allow":"POST""#),
+        ] {
+            let raw = request_raw(
+                &ui(0),
+                &format!(
+                    "{request_line} HTTP/1.1\r\nHost: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                    ui(0)
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 405 Method Not Allowed"),
+                "{request_line} must return 405: {raw}"
+            );
+            assert!(raw.contains(allow), "405 must name {allow}: {raw}");
+            let header = format!(
+                "\r\nAllow: {}\r\n",
+                allow.trim_start_matches(r#""allow":""#).trim_end_matches('"')
+            );
+            assert!(raw.contains(&header), "405 must carry {header:?}: {raw}");
+        }
+        // Unknown paths stay an honest 404.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "GET /api/does-not-exist HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 404 Not Found"),
+            "unknown path must stay 404: {raw}"
+        );
+        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+
+        // OPTIONS on known API routes is a 204 naming the real
+        // allowed methods, with no body; unknown paths stay 404.
+        for (request_line, allow) in [
+            ("OPTIONS /api/connect", "POST"),
+            ("OPTIONS /api/identity/gossip/metrics", "GET"),
+            ("OPTIONS /api/sites/example.awe", "GET, DELETE"),
+            ("OPTIONS /api/users/register", "POST"),
+            ("OPTIONS /", "GET"),
+            ("OPTIONS /api/status", "GET"),
+            ("OPTIONS /api/awenetwork/tasks", "GET, POST"),
+            ("OPTIONS /api/onecoin/price", "GET"),
+        ] {
+            let raw = request_raw(
+                &ui(0),
+                &format!(
+                    "{request_line} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                    ui(0)
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 204 No Content"),
+                "{request_line} must return 204: {raw}"
+            );
+            let header = format!("\r\nAllow: {allow}\r\n");
+            assert!(raw.contains(&header), "{request_line} must carry {header:?}: {raw}");
+            assert!(
+                raw.ends_with("\r\n\r\n"),
+                "{request_line} must not carry a body: {raw:?}"
+            );
+        }
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "OPTIONS /api/does-not-exist HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 404 Not Found"),
+            "OPTIONS on unknown path must stay 404: {raw}"
+        );
+        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "OPTIONS /api/awenetwork/nope HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 404 Not Found"),
+            "OPTIONS on unknown economy path must stay 404: {raw}"
+        );
+        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+
+        // Economy path forms agree across methods: the trailing
+        // slash the handler accepts runs for GET (not a 405 whose
+        // Allow names GET) and is a real 405 for DELETE, while
+        // non-canonical forms are a plain 404 for GET and OPTIONS
+        // alike, with no Allow claiming a route that never runs.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "GET /api/onecoin/price/ HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 200 OK"),
+            "GET trailing-slash price route must run the handler: {raw}"
+        );
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "DELETE /api/onecoin/price/ HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 405 Method Not Allowed")
+                && raw.contains("\r\nAllow: GET\r\n"),
+            "DELETE trailing-slash price route must be 405 Allow GET: {raw}"
+        );
+        for request_line in [
+            "GET //api/onecoin/price",
+            "OPTIONS //api/onecoin/price",
+            "GET api/onecoin/price",
+            "OPTIONS api/onecoin/price",
+        ] {
+            let raw = request_raw(
+                &ui(0),
+                &format!(
+                    "{request_line} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                    ui(0)
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 404 Not Found"),
+                "{request_line} must stay 404, not 204/405: {raw}"
+            );
+            assert!(
+                !raw.contains("\r\nAllow:"),
+                "{request_line} 404 must not carry Allow: {raw}"
+            );
+        }
+
+        // Economy namespace lookalikes are not claimed by the
+        // prefix gate: glued siblings stay plain unknown-path
+        // 404s (no Allow, no economy-handler answer) for every
+        // method, matching the allowed-methods table.
+        for request_line in [
+            "GET /api/awenetworkXYZ",
+            "OPTIONS /api/awenetworkXYZ",
+            "DELETE /api/founderXYZ/tasks",
+            "GET /api/storefrontXYZ/orders",
+            "GET /api/onecoin/priceXYZ",
+        ] {
+            let raw = request_raw(
+                &ui(0),
+                &format!(
+                    "{request_line} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                    ui(0)
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 404 Not Found"),
+                "{request_line} must stay 404: {raw}"
+            );
+            assert!(
+                !raw.contains("\r\nAllow:"),
+                "{request_line} 404 must not carry Allow: {raw}"
+            );
+            assert!(
+                !raw.contains("unknown economy endpoint"),
+                "{request_line} must not reach the economy handler: {raw}"
+            );
+        }
+
+        // HEAD is GET without a body: a GET route answers 200
+        // with GET's Content-Length but no body bytes, and a
+        // POST-only route answers the same honest 405 as GET.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "HEAD /api/identity/gossip/metrics HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 200 OK"),
+            "HEAD on GET route must return 200: {raw}"
+        );
+        assert!(
+            raw.ends_with("\r\n\r\n"),
+            "HEAD must not carry a body: {raw:?}"
+        );
+        assert!(
+            !raw.contains("\r\nContent-Length: 0\r\n"),
+            "HEAD Content-Length must name the GET body length: {raw}"
+        );
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "HEAD /api/connect HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 405 Method Not Allowed"),
+            "HEAD on POST-only route must return 405: {raw}"
+        );
+        assert!(
+            raw.contains("\r\nAllow: POST\r\n"),
+            "HEAD 405 must carry the real Allow header: {raw}"
+        );
+        assert!(
+            raw.ends_with("\r\n\r\n"),
+            "HEAD 405 must not carry a body: {raw:?}"
+        );
+        // HEAD routes as GET, so HEAD on the POST-only register
+        // sibling is the same bodyless 405, not a user lookup.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "HEAD /api/users/register HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 405 Method Not Allowed")
+                && raw.contains("\r\nAllow: POST\r\n")
+                && raw.ends_with("\r\n\r\n"),
+            "HEAD register must be a bodyless 405 Allow POST: {raw:?}"
+        );
+        // HEAD on the static UI root is also bodyless.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "HEAD / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 200 OK"),
+            "HEAD / must return 200: {raw}"
+        );
+        assert!(
+            raw.ends_with("\r\n\r\n"),
+            "HEAD / must not carry the HTML body: {raw:?}"
+        );
+
+        // Site-host paths are GET-only with the same honesty:
+        // wrong methods are 405 + Allow: GET (never a redirect or
+        // a served file), OPTIONS is 204 + Allow, HEAD behaves
+        // like GET without a body. The id below is unpublished, so
+        // HEAD on the site origin earns GET's honest 404 headers.
+        let site_id = "a".repeat(64);
+        let site_host = format!("{site_id}.localhost:{}", ui_ports[0]);
+        for (request_line, host) in [
+            (format!("POST /site/{site_id}/index.html"), ui(0)),
+            (format!("DELETE /site/{site_id}/index.html"), ui(0)),
+            (format!("POST /site/{site_id}/index.html"), site_host.clone()),
+            ("POST /random-asset.js".to_string(), site_host.clone()),
+        ] {
+            let raw = request_raw(
+                &ui(0),
+                &format!(
+                    "{request_line} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                ),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 405 Method Not Allowed"),
+                "{request_line} (Host: {host}) must return 405: {raw}"
+            );
+            assert!(
+                raw.contains("\r\nAllow: GET\r\n"),
+                "{request_line} must carry Allow: GET: {raw}"
+            );
+            assert!(
+                raw.contains(r#""allow":"GET""#),
+                "{request_line} must name GET in JSON: {raw}"
+            );
+        }
+        for (request_line, host) in [
+            (format!("OPTIONS /site/{site_id}/index.html"), ui(0)),
+            (format!("OPTIONS /site/{site_id}/index.html"), site_host.clone()),
+            // Root-relative asset on the site origin: not in the
+            // main static table, still answered honestly.
+            ("OPTIONS /random-asset.js".to_string(), site_host.clone()),
+        ] {
+            let raw = request_raw(
+                &ui(0),
+                &format!("{request_line} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+            );
+            assert!(
+                raw.starts_with("HTTP/1.1 204 No Content"),
+                "{request_line} (Host: {host}) must return 204: {raw}"
+            );
+            assert!(
+                raw.contains("\r\nAllow: GET\r\n"),
+                "{request_line} must carry Allow: GET: {raw}"
+            );
+            assert!(
+                raw.ends_with("\r\n\r\n"),
+                "{request_line} must not carry a body: {raw:?}"
+            );
+        }
+        // HEAD on the main host redirects like GET, bodyless.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "HEAD /site/{site_id}/index.html HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 302 Found")
+                && raw.contains(&format!(
+                    "Location: http://{site_host}/site/{site_id}/index.html"
+                )),
+            "HEAD site path must redirect like GET: {raw}"
+        );
+        assert!(
+            raw.ends_with("\r\n\r\n"),
+            "HEAD site redirect must not carry a body: {raw:?}"
+        );
+        // HEAD on the site origin earns GET's status and
+        // Content-Length (14 = "Site not found") with no body.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "HEAD /site/{site_id}/index.html HTTP/1.1\r\nHost: {site_host}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 404 Not Found"),
+            "HEAD unpublished site must return GET's 404: {raw}"
+        );
+        assert!(
+            raw.contains("\r\nContent-Length: 14\r\n"),
+            "HEAD must name GET's body length: {raw}"
+        );
+        assert!(
+            raw.ends_with("\r\n\r\n") && !raw.contains("Site not found"),
+            "HEAD must not carry the 404 body: {raw:?}"
+        );
+        // The site origin still cannot reach the control API, and
+        // unknown/malformed site paths earn no Allow header.
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "POST /api/status HTTP/1.1\r\nHost: {site_host}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 403 Forbidden"),
+            "site origin API access must stay 403: {raw}"
+        );
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "OPTIONS /site/not-a-site/index.html HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 400 Bad Request"),
+            "malformed site id must stay 400: {raw}"
+        );
+        assert!(!raw.contains("\r\nAllow:"), "400 must not carry Allow: {raw}");
+        let raw = request_raw(
+            &ui(0),
+            &format!(
+                "POST /no-such-path HTTP/1.1\r\nHost: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                ui(0)
+            ),
+        );
+        assert!(
+            raw.starts_with("HTTP/1.1 404 Not Found"),
+            "unknown path must stay 404: {raw}"
+        );
+        assert!(!raw.contains("\r\nAllow:"), "404 must not carry Allow: {raw}");
+
+        // Record a third party's announcement on node 1 only.
+        let third =
+            Identity::from_secret(Username::new("gossip-third-party").unwrap(), [42u8; 32]);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_secs() as i64;
+        let third_announcement =
+            awep2p_core::peer_identity::build_announcement(&third, &["storage"], now, 3600)
+                .expect("third-party announcement");
+        let third_id = third_announcement["identityId"]
+            .as_str()
+            .expect("third-party identityId")
+            .to_string();
+        let sync: serde_json::Value = serde_json::from_str(&post(
+            &ui(0),
+            "/api/identity/peers/sync",
+            &serde_json::json!({"announcements": [third_announcement]}).to_string(),
+        ))
+        .expect("sync JSON");
+        assert_eq!(sync["status"], "synced", "sync: {sync}");
+        assert_eq!(sync["recorded"].as_array().map(Vec::len), Some(1));
+
+        // Connect node 1 -> node 2 over the peer transport; from
+        // here on, no HTTP identity call may move announcements
+        // between the nodes — only stream-206 gossip can.
+        let connect_started = Instant::now();
+        let response = post(
+            &ui(0),
+            &format!("/api/connect?address=127.0.0.1%3A{}", listen_ports[1]),
+            "{}",
+        );
+        assert!(
+            response.contains(r#""status":"connecting""#),
+            "connect node1 -> node2: {response}"
+        );
+
+        let peer_ids = |index: usize| -> Vec<String> {
+            let peers: serde_json::Value =
+                serde_json::from_str(&get(&ui(index), "/api/identity/peers"))
+                    .expect("peers JSON");
+            peers["peers"]
+                .as_array()
+                .expect("peers array")
+                .iter()
+                .map(|entry| {
+                    assert_eq!(
+                        entry["status"], "local-unapproved",
+                        "relayed entry must stay local-unapproved: {entry}"
+                    );
+                    assert!(
+                        entry["announcement"]["signature"]
+                            .as_str()
+                            .is_some_and(|sig| !sig.is_empty()),
+                        "relayed entry must embed its signed announcement: {entry}"
+                    );
+                    entry["identityId"]
+                        .as_str()
+                        .expect("peer identityId")
+                        .to_string()
+                })
+                .collect()
+        };
+
+        // Node 2 learns node 1 (own announcement) and the third
+        // party (recorded-peer relay); node 1 learns node 2.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let node2_knows = peer_ids(1);
+            let node1_knows = peer_ids(0);
+            if node2_knows.contains(&node1_id)
+                && node2_knows.contains(&third_id)
+                && node1_knows.contains(&node2_id)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gossip relay did not converge within 30s: \
+                 node1 knows {node1_knows:?}, node2 knows {node2_knows:?}\n\
+                 --- node1 log ---\n{}\n--- node2 log ---\n{}",
+                node_log_tail(&node_logs[0], 600),
+                node_log_tail(&node_logs[1], 600),
+            );
+            thread::sleep(Duration::from_millis(250));
+        }
+        assert!(
+            connect_started.elapsed() < Duration::from_secs(30),
+            "relay convergence must beat the old 60s resend cycle"
+        );
+
+        // Delivery is ack-based: each receiver acks the keys it
+        // recorded on stream 206 and each sender settles them as
+        // delivered, so both node logs must show a settled ack
+        // from the other node. Convergence alone would not prove
+        // the ack path (a transport-accepted send used to count
+        // as handed off with no receiver evidence).
+        let ack_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let acked = node_logs.iter().all(|log| {
+                node_log_tail(log, 100_000)
+                    .lines()
+                    .any(|line| line.contains("peer gossip ack from") && line.contains("delivered"))
+            });
+            if acked {
+                break;
+            }
+            assert!(
+                Instant::now() < ack_deadline,
+                "both nodes must settle a gossip ack as delivered within 10s\n\
+                 --- node1 log ---\n{}\n--- node2 log ---\n{}",
+                node_log_tail(&node_logs[0], 600),
+                node_log_tail(&node_logs[1], 600),
+            );
+            thread::sleep(Duration::from_millis(250));
+        }
+
+        // The metrics endpoint must reflect that same real ack
+        // traffic: each node sent keys, at least one ack settled a
+        // pending key as delivered, and settled can never exceed
+        // sent. Unmatched is reported as a real counter (its exact
+        // value depends on duplicate acks, so only its presence as
+        // a number is asserted).
+        for index in 0..2 {
+            let metrics = gossip_metrics(index);
+            assert_eq!(metrics["status"], "ok", "metrics: {metrics}");
+            assert_eq!(metrics["scope"], "this_process_run", "metrics: {metrics}");
+            let sent = metrics["sent_keys_total"]
+                .as_u64()
+                .expect("sent_keys_total counter");
+            let settled = metrics["ack_keys_settled_total"]
+                .as_u64()
+                .expect("ack_keys_settled_total counter");
+            assert!(
+                settled >= 1,
+                "node{} must report at least one ack-settled key: {metrics}",
+                index + 1
+            );
+            assert!(
+                sent >= settled,
+                "node{} settled keys cannot exceed sent keys: {metrics}",
+                index + 1
+            );
+            assert!(
+                metrics["keys_delivered"].as_u64().is_some_and(|n| n >= 1),
+                "node{} must report delivered keys after ack settlement: {metrics}",
+                index + 1
+            );
+            assert!(
+                metrics["peers_tracked"].as_u64().is_some_and(|n| n >= 1),
+                "node{} must track its gossip peer: {metrics}",
+                index + 1
+            );
+            assert!(
+                metrics["ack_keys_unmatched_total"].as_u64().is_some(),
+                "node{} must report the unmatched-ack counter: {metrics}",
+                index + 1
+            );
+        }
+    }));
+
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = fs::remove_dir_all(&root);
+    result.expect("two-node gossip relay test failed");
+}
+
+/// Live-node account surface (loopback only): a real spawned node
+/// serves the 33ID account endpoints the desktop UI calls --
+/// aggregation manifest, enrollment invite, holder consent -- and
+/// fails closed on stacked consent and unknown projects. This is
+/// the end-to-end evidence behind the UI account panel; unit tests
+/// cover the response builders, this covers the running product.
+#[test]
+fn live_node_account_endpoints_smoke() {
+    let bin = PathBuf::from(env::var_os("CARGO_BIN_EXE_awe-node").expect("binary path"));
+    let root = env::temp_dir().join(format!("awep2p-account-smoke-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create data dir");
+    let listen = reserve_loopback_port();
+    let ui = reserve_loopback_port();
+    let (mut child, log) = spawn_node(&bin, &root, listen, ui);
+    let addr = format!("127.0.0.1:{ui}");
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for_health(&addr);
+
+        // Aggregation: signed manifest, AWENET enrolled, honest
+        // linked-local-only, no holder consent yet.
+        let raw = request_raw(
+            &addr,
+            &format!("GET /api/account/aggregation HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        );
+        assert!(raw.starts_with("HTTP/1.1 200"), "aggregation: {raw}");
+        let manifest: serde_json::Value =
+            serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or("")).expect("manifest json");
+        assert_eq!(manifest["status"], "linked-local-only", "{manifest}");
+        assert!(manifest.get("holderConsent").is_none(), "{manifest}");
+        let projects: Vec<&str> = manifest["enrollments"]
+            .as_array()
+            .expect("enrollments array")
+            .iter()
+            .filter_map(|e| e["project"].as_str())
+            .collect();
+        assert_eq!(projects, vec!["AWENET"], "{manifest}");
+
+        // Invite for a known project; unknown project fails closed.
+        let invite_raw = post_raw(
+            &addr,
+            "/api/account/enrollment/invite",
+            r#"{"project":"AWEOS"}"#,
+        );
+        assert!(invite_raw.starts_with("HTTP/1.1 200"), "invite: {invite_raw}");
+        let bad_raw = post_raw(
+            &addr,
+            "/api/account/enrollment/invite",
+            r#"{"project":"NOPE"}"#,
+        );
+        assert!(bad_raw.starts_with("HTTP/1.1 400"), "bad invite: {bad_raw}");
+
+        // Holder consent over the live manifest, then stacked
+        // consent refused.
+        let consent_body = serde_json::json!({ "manifest": manifest }).to_string();
+        let consent_raw = post_raw(&addr, "/api/account/holder-consent", &consent_body);
+        assert!(consent_raw.starts_with("HTTP/1.1 200"), "consent: {consent_raw}");
+        let approved: serde_json::Value = serde_json::from_str(
+            consent_raw.split("\r\n\r\n").nth(1).unwrap_or(""),
+        )
+        .expect("approved json");
+        assert_eq!(
+            approved["holderConsent"]["status"], "holder-approved-local-only",
+            "{approved}"
+        );
+        assert_eq!(
+            approved["holderConsent"]["approvedProjects"],
+            serde_json::json!(["AWENET"]),
+            "{approved}"
+        );
+        let stacked_body = serde_json::json!({ "manifest": approved }).to_string();
+        let stacked_raw = post_raw(&addr, "/api/account/holder-consent", &stacked_body);
+        assert!(
+            stacked_raw.starts_with("HTTP/1.1 400"),
+            "stacked consent must fail closed: {stacked_raw}"
+        );
+    }));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&root);
+    if result.is_err() {
+        eprintln!("node log tail:\n{}", node_log_tail(&log, 2000));
+    }
+    result.expect("live node account endpoints smoke failed");
 }

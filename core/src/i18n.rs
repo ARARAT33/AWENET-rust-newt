@@ -609,6 +609,194 @@ pub fn product_catalog() -> Catalog {
         "Orders unavailable: {message}",
         "Պատվերներն անհասանելի են՝ {message}",
     );
+    c.add("mkt_tab_network", "Network", "Ցանց");
+    c.add(
+        "mkt_network_title",
+        "Network catalog",
+        "Ցանցային կատալոգ",
+    );
+    c.add(
+        "mkt_network_notice",
+        "Listings other nodes announced over the marketplace sync stream, priced in testnet ONECOIN. Discovery only: a listing points at the seller's node, it is not an order route, and cross-node order execution is not implemented yet — purchases settle on the seller's own ledger.",
+        "Այլ հանգույցների հայտարարած ապրանքները marketplace sync հոսքով՝ թեստնետ ONECOIN գներով։ Միայն հայտնաբերում է. հայտարարությունը ցույց է տալիս վաճառողի հանգույցը, պատվերի ուղի չէ, և հանգույցների միջև պատվերի կատարումը դեռ չի իրականացվել՝ գնումները հաշվարկվում են վաճառողի սեփական գրանցամատյանում։",
+    );
+    c.add(
+        "mkt_loading_network",
+        "Loading network catalog…",
+        "Ցանցային կատալոգը բեռնվում է…",
+    );
+    c.add(
+        "mkt_network_count",
+        "{count} listing(s) announced by other nodes",
+        "Այլ հանգույցների հայտարարած {count} ապրանք",
+    );
+    c.add(
+        "mkt_empty_network",
+        "No network listings yet. Listings appear here when connected seller nodes announce their products; an empty catalog means nothing was announced, not that the market is closed.",
+        "Դեռ ցանցային հայտարարություններ չկան։ Դրանք հայտնվում են այստեղ, երբ միացած վաճառող հանգույցները հայտարարում են իրենց ապրանքները. դատարկ կատալոգը նշանակում է, որ ոչինչ չի հայտարարվել, ոչ թե շուկան փակ է։",
+    );
+    c.add(
+        "mkt_network_unavailable",
+        "Network catalog unavailable (node not connected?): {message}",
+        "Ցանցային կատալոգն անհասանելի է (հանգույցը միացած չէ՞)՝ {message}",
+    );
+    c.add(
+        "mkt_seller_node",
+        "seller node {address}",
+        "վաճառողի հանգույց՝ {address}",
+    );
+    c.add(
+        "mkt_last_seen",
+        "last seen {when}",
+        "վերջին անգամ տեսնվել է՝ {when}",
+    );
+
+    // --- Messenger prekey bundle ------------------------------------------
+    c.add(
+        "pk_bundle_title",
+        "My prekey bundle (share / import)",
+        "Իմ prekey bundle-ը (կիսվել / ներմուծել)",
+    );
+    c.add(
+        "pk_bundle_notice",
+        "Live from GET /api/messenger/prekeys. The bundle is public and identity-signed — secret prekey material never leaves this node. Importing a peer bundle lets new DMs to that peer use a one-time prekey (forward secrecy); the node verifies the signature and rejects stale or unverifiable bundles.",
+        "Կենդանի տվյալ GET /api/messenger/prekeys-ից։ Bundle-ը հանրային է և ստորագրված ինքնությամբ՝ գաղտնի prekey նյութը երբեք չի լքում այս հանգույցը։ Հասակակցի bundle-ի ներմուծումը թույլ է տալիս նոր DM-ներին օգտագործել միանգամյա prekey (forward secrecy)․ հանգույցը ստուգում է ստորագրությունը և մերժում հնացած կամ չստուգվող bundle-ները։",
+    );
+    c.add(
+        "pk_bundle_unavailable",
+        "Prekey bundle unavailable (node not connected?): {message}",
+        "Prekey bundle-ն անհասանելի է (հանգույցը միացած չէ՞)՝ {message}",
+    );
+    c.add("pk_bundle_owner", "Bundle owner (AWE ID)", "Bundle-ի տերը (AWE ID)");
+    c.add("pk_bundle_signed_id", "Signed prekey", "Ստորագրված prekey");
+    c.add(
+        "pk_bundle_one_time",
+        "One-time prekeys in bundle",
+        "Միանգամյա prekey-ներ bundle-ում",
+    );
+    c.add("pk_bundle_low", "LOW — replenish", "ՔԻՉ Է — համալրիր");
+    c.add("pk_bundle_published", "Bundle published", "Bundle-ը հրապարակվել է");
+    c.add(
+        "pk_bundle_peers",
+        "Peer bundles known",
+        "Հայտնի հասակակիցների bundle-ներ",
+    );
+    c.add("pk_bundle_peer", "Peer bundle", "Հասակակցի bundle");
+    c.add(
+        "pk_bundle_no_peers",
+        "No peer prekey bundles known yet. DMs without a known bundle use the identity-sealed scheme and report forward_secrecy:false — nothing is claimed otherwise.",
+        "Դեռ հասակակիցների prekey bundle-ներ հայտնի չեն։ Առանց հայտնի bundle-ի DM-ներն օգտագործում են ինքնությամբ կնքված սխեման և հաղորդում forward_secrecy:false՝ այլ բան չի պնդվում։",
+    );
+    c.add(
+        "pk_bundle_share_label",
+        "Share my bundle (copy this JSON to another node):",
+        "Կիսվիր իմ bundle-ով (պատճենիր այս JSON-ը մեկ այլ հանգույցի համար)՝",
+    );
+    c.add(
+        "pk_bundle_import_label",
+        "Import a peer bundle (paste its JSON):",
+        "Ներմուծիր հասակակցի bundle-ը (տեղադրիր նրա JSON-ը)՝",
+    );
+    c.add("pk_bundle_import_btn", "Import bundle", "Ներմուծել bundle-ը");
+    c.add("pk_bundle_refresh", "Refresh", "Թարմացնել");
+    c.add(
+        "pk_bundle_import_ok",
+        "Bundle imported and verified for owner {owner}.",
+        "Bundle-ը ներմուծվել և ստուգվել է {owner} տիրոջ համար։",
+    );
+    c.add(
+        "pk_bundle_import_fail",
+        "Bundle import failed: {message}",
+        "Bundle-ի ներմուծումը ձախողվեց՝ {message}",
+    );
+
+    // --- Resource admission check ------------------------------------------
+    c.add(
+        "ra_title",
+        "Resource admission check",
+        "Ռեսուրսների ընդունման ստուգում",
+    );
+    c.add(
+        "ra_notice",
+        "Asks this node (POST /api/resources/admit) whether a hypothetical remote request fits the owner caps above. This is a decision check only — nothing is reserved, admitted or started, and no task runs because of it.",
+        "Հարցնում է այս հանգույցին (POST /api/resources/admit), թե արդյոք ենթադրյալ հեռակա հարցումը տեղավորվում է վերևի տիրոջ սահմաններում։ Սա միայն որոշման ստուգում է՝ ոչինչ չի ամրագրվում, չի ընդունվում և չի սկսվում, և ոչ մի առաջադրանք չի գործարկվում սրա պատճառով։",
+    );
+    c.add("ra_cpu", "Requested CPU (% of one core)", "Հարցվող CPU (% մեկ միջուկից)");
+    c.add("ra_ram", "Requested RAM (MiB)", "Հարցվող RAM (MiB)");
+    c.add("ra_storage", "Requested storage (MiB)", "Հարցվող պահեստ (MiB)");
+    c.add(
+        "ra_bandwidth",
+        "Requested bandwidth (kbit/s)",
+        "Հարցվող թողունակություն (կբիթ/վ)",
+    );
+    c.add("ra_check", "Check admission", "Ստուգել ընդունումը");
+    c.add("ra_checking", "Checking with the node…", "Ստուգվում է հանգույցի հետ…");
+    c.add(
+        "ra_idle",
+        "No check run yet. Enter a hypothetical request and press Check admission; the node's real decision will appear here.",
+        "Դեռ ստուգում չի կատարվել։ Մուտքագրիր ենթադրյալ հարցումը և սեղմիր «Ստուգել ընդունումը»․ հանգույցի իրական որոշումը կհայտնվի այստեղ։",
+    );
+    c.add(
+        "ra_admitted",
+        "Admitted by the node's current owner caps: this request size fits. (Check only — no resources were reserved.)",
+        "Ընդունվում է հանգույցի ընթացիկ տիրոջ սահմաններով․ այս չափի հարցումը տեղավորվում է։ (Միայն ստուգում է՝ ռեսուրսներ չեն ամրագրվել։)",
+    );
+    c.add(
+        "ra_rejected_disabled",
+        "Rejected: sharing is disabled by the owner, so this node admits no remote resource requests.",
+        "Մերժված է․ կիսվելը անջատված է տիրոջ կողմից, այնպես որ այս հանգույցը չի ընդունում հեռակա ռեսուրսների հարցումներ։",
+    );
+    c.add(
+        "ra_rejected_cap",
+        "Rejected: the {dimension} request exceeds the owner's cap.",
+        "Մերժված է․ {dimension} հարցումը գերազանցում է տիրոջ սահմանը։",
+    );
+    c.add(
+        "ra_rejected_unknown",
+        "Rejected by the node (reason: {reason}).",
+        "Մերժված է հանգույցի կողմից (պատճառ՝ {reason})։",
+    );
+    c.add(
+        "ra_unavailable",
+        "Admission result unavailable: the node reply had no decision. No admission is claimed.",
+        "Ընդունման արդյունքը հասանելի չէ․ հանգույցի պատասխանը որոշում չուներ։ Ընդունում չի պնդվում։",
+    );
+    c.add(
+        "ra_fail",
+        "Admission check failed (node not connected?): {message}. No decision is claimed.",
+        "Ընդունման ստուգումը ձախողվեց (հանգույցը միացած չէ՞)՝ {message}։ Որոշում չի պնդվում։",
+    );
+    c.add("ra_invalid", "Not checked: {message}", "Չի ստուգվել՝ {message}");
+
+    // --- Registered users (read-only registry view) ------------------------
+    c.add("ur_title", "Registered users", "Գրանցված օգտատերեր");
+    c.add(
+        "ur_unavailable",
+        "Registered users unavailable: the node did not return GET /api/users (not connected or endpoint error). No accounts are listed rather than invented.",
+        "Գրանցված օգտատերերը հասանելի չեն․ հանգույցը չվերադարձրեց GET /api/users (միացած չէ կամ endpoint-ի սխալ)։ Հաշիվներ չեն ցուցադրվում՝ հորինելու փոխարեն։",
+    );
+    c.add(
+        "ur_empty",
+        "No user accounts are registered in this node's registry yet (sequence {sequence}). Registration is founder-signed and is not done from this screen.",
+        "Այս հանգույցի ռեեստրում դեռ օգտատիրոջ հաշիվներ գրանցված չեն (հաջորդականություն՝ {sequence})։ Գրանցումը հիմնադրի ստորագրությամբ է և այս էկրանից չի կատարվում։",
+    );
+    c.add("ur_total", "Registered accounts", "Գրանցված հաշիվներ");
+    c.add(
+        "ur_active_suspended",
+        "Active / suspended",
+        "Ակտիվ / կասեցված",
+    );
+    c.add("ur_sequence", "Registry sequence", "Ռեեստրի հաջորդականություն");
+    c.add(
+        "ur_registered",
+        "registered {date}",
+        "գրանցվել է {date}",
+    );
+    c.add(
+        "ur_notice",
+        "Live founder-authoritative registry from GET /api/users, read-only here. A listed account is registered only — it does not mean the user is online or authenticated to this node, and viewing this panel registers or changes nothing.",
+        "Կենդանի հիմնադրի լիազոր ռեեստր GET /api/users-ից, այստեղ միայն ընթերցման համար։ Ցուցադրված հաշիվը միայն գրանցված է՝ դա չի նշանակում, որ օգտատերը առցանց է կամ նույնականացված է այս հանգույցում, և այս վահանակը դիտելը ոչինչ չի գրանցում կամ փոխում։",
+    );
 
     // --- Founder Control Center -------------------------------------------
     c.add(
@@ -628,6 +816,7 @@ pub fn product_catalog() -> Catalog {
     c.add("fnd_tab_price", "ONECOIN price", "ONECOIN գին");
     c.add("fnd_tab_suggestions", "Suggestions", "Առաջարկներ");
     c.add("fnd_tab_store", "Store orders", "Խանութի պատվերներ");
+    c.add("fnd_tab_verifiers", "Verifiers", "Ստուգողներ");
     c.add("fnd_tab_passkey", "Security", "Անվտանգություն");
     c.add(
         "fnd_loading_overview",
@@ -834,6 +1023,105 @@ pub fn product_catalog() -> Catalog {
         "Step-up failed: {message}",
         "Ստուգումը ձախողվեց՝ {message}",
     );
+    c.add(
+        "fnd_verifier_title",
+        "Verifier certificates",
+        "Ստուգողների վկայականներ",
+    );
+    c.add(
+        "fnd_verifier_notice",
+        "Founder-only: renew an enrolled verifier's certificate (fresh issued/expires window), including expired or legacy no-expiry certificates. Retired or never-enrolled verifiers cannot be renewed. If a passkey is enrolled, complete the MFA step-up in the Security tab first. Testnet accounting only — renewal pays nothing and creates no spendable balance.",
+        "Միայն հիմնադրի համար՝ թարմացրու գրանցված ստուգողի վկայականը (նոր թողարկման/ավարտի պատուհան), այդ թվում՝ ժամկետանց կամ հին՝ առանց ժամկետի վկայականները։ Դադարեցված կամ երբեք չգրանցված ստուգողները չեն կարող թարմացվել։ Եթե passkey է գրանցված, նախ անցիր MFA ստուգումը «Անվտանգություն» ներդիրում։ Միայն testnet հաշվառում՝ թարմացումը ոչինչ չի վճարում և ծախսվող մնացորդ չի ստեղծում։",
+    );
+    c.add(
+        "fnd_loading_verifiers",
+        "Loading verifier enrollment…",
+        "Ստուգողների գրանցումը բեռնվում է…",
+    );
+    c.add(
+        "fnd_verifier_unavailable",
+        "Verifier enrollment unavailable — node not connected, so no verifier state is shown: {message}",
+        "Ստուգողների գրանցումն անհասանելի է՝ հանգույցը միացված չէ, ուստի ստուգողների վիճակ չի ցուցադրվում՝ {message}",
+    );
+    c.add("fnd_verifier_network", "Network", "Ցանց");
+    c.add(
+        "fnd_verifier_payout_status",
+        "Payout status",
+        "Վճարման կարգավիճակ",
+    );
+    c.add(
+        "fnd_verifier_spendable",
+        "Spendable balance",
+        "Ծախսվող մնացորդ",
+    );
+    c.add(
+        "fnd_verifier_not_spendable",
+        "No — testnet accounting only, not paid",
+        "Ոչ՝ միայն testnet հաշվառում, չվճարված",
+    );
+    c.add("fnd_verifier_unknown", "unknown", "անհայտ");
+    c.add(
+        "fnd_verifier_active",
+        "Approved verifiers (active)",
+        "Հաստատված ստուգողներ (ակտիվ)",
+    );
+    c.add("fnd_verifier_pending", "Pending requests", "Սպասող հայտեր");
+    c.add(
+        "fnd_verifier_local_cert",
+        "This node's certificate",
+        "Այս հանգույցի վկայականը",
+    );
+    c.add(
+        "fnd_verifier_local_cert_expires",
+        "This node's certificate expires",
+        "Այս հանգույցի վկայականի ավարտը",
+    );
+    c.add(
+        "fnd_verifier_empty",
+        "No verifier enrollment records yet. A verifier must request enrollment and be approved before its certificate can be renewed.",
+        "Ստուգողների գրանցման գրառումներ դեռ չկան։ Ստուգողը պետք է հայտ ներկայացնի և հաստատվի, նախքան նրա վկայականը թարմացնելը։",
+    );
+    c.add(
+        "fnd_verifier_renew",
+        "Renew certificate",
+        "Թարմացնել վկայականը",
+    );
+    c.add(
+        "fnd_verifier_not_approved",
+        "Renewal is available only for approved, enrolled verifiers.",
+        "Թարմացումը հասանելի է միայն հաստատված, գրանցված ստուգողների համար։",
+    );
+    c.add(
+        "fnd_verifier_key_ph",
+        "Verifier public key (64 hex)",
+        "Ստուգողի հանրային բանալի (64 hex)",
+    );
+    c.add(
+        "fnd_verifier_key_required",
+        "Enter the verifier's public key as exactly 64 hex characters — nothing was sent.",
+        "Մուտքագրիր ստուգողի հանրային բանալին ճշգրտորեն 64 hex նիշով՝ ոչինչ չի ուղարկվել։",
+    );
+    c.add(
+        "fnd_verifier_renewing",
+        "Renewing certificate…",
+        "Վկայականը թարմացվում է…",
+    );
+    c.add(
+        "fnd_verifier_renew_ok",
+        "Certificate renewed for verifier {verifier}… — status {status}, expires {expires}. Testnet only, not paid.",
+        "Վկայականը թարմացված է {verifier}… ստուգողի համար՝ կարգավիճակ {status}, ավարտ {expires}։ Միայն testnet, չվճարված։",
+    );
+    c.add(
+        "fnd_verifier_renew_fail",
+        "Renewal refused/unavailable — the certificate was not renewed: {message}",
+        "Թարմացումը մերժվեց/անհասանելի է՝ վկայականը չի թարմացվել՝ {message}",
+    );
+    c.add(
+        "fnd_verifier_renew_mfa",
+        "Renewal refused — founder MFA required: complete a passkey step-up in the Security tab first. The certificate was not renewed.",
+        "Թարմացումը մերժվեց՝ պահանջվում է հիմնադրի MFA՝ նախ անցիր passkey ստուգումը «Անվտանգություն» ներդիրում։ Վկայականը չի թարմացվել։",
+    );
+    c.add("fnd_verifier_refresh", "Refresh list", "Թարմացնել ցանկը");
     c.add("fnd_overview_price", "Official price", "Պաշտոնական գին");
     c.add(
         "fnd_overview_internal",
@@ -1171,6 +1459,779 @@ pub fn product_catalog() -> Catalog {
         "Estimated tier: {tier}. Illustrative reward: {amount} ONECOIN/month. Final reward requires signed usage receipts.",
         "Գնահատված մակարդակ՝ {tier}: Օրինակելի պարգև՝ {amount} ONECOIN/ամիս: Վերջնական պարգևը պահանջում է ստորագրված օգտագործման անդորագրեր:",
     );
+    c.add(
+        "oc_account_title",
+        "33ID one account",
+        "33ID մեկ հաշիվ",
+    );
+    c.add(
+        "oc_account_notice",
+        "One account for all AWE programs. This node enrolls AWENET under your local account root; other programs appear only after their own keys consent. Linked-local-only: not approved, not authentication.",
+        "Մեկ հաշիվ բոլոր AWE ծրագրերի համար: Այս հանգույցը AWENET-ը գրանցում է ձեր տեղական հաշվի արմատի տակ. մյուս ծրագրերը կհայտնվեն միայն իրենց բանալիների համաձայնությունից հետո: Միայն տեղական կապ՝ ոչ հաստատված, ոչ նույնականացում:",
+    );
+    c.add(
+        "oc_account_loading",
+        "Loading account from the node…",
+        "Հաշիվը բեռնվում է հանգույցից…",
+    );
+    c.add(
+        "oc_account_offline",
+        "Account unavailable — node not connected, so no account is shown: {message}",
+        "Հաշիվն անհասանելի է՝ հանգույցը միացված չէ, ուստի հաշիվ չի ցուցադրվում՝ {message}",
+    );
+    c.add("oc_account_id", "Account ID", "Հաշվի ID");
+    c.add("oc_account_status", "Status", "Կարգավիճակ");
+    c.add("oc_account_enrolled", "Enrolled", "Գրանցված");
+    c.add("oc_account_missing", "Not enrolled yet", "Դեռ գրանցված չէ");
+    c.add("oc_account_expires", "Manifest expires", "Մանիֆեստը լրանում է");
+    c.add("oc_account_unknown", "unknown", "անհայտ");
+    c.add(
+        "oc_enroll_title",
+        "Enroll another program",
+        "Գրանցել մեկ այլ ծրագիր",
+    );
+    c.add(
+        "oc_enroll_notice",
+        "Invite another AWE program to link under this account: create an invite, give it to that program, paste its signed bundle back, then countersign. To consent here instead, first fetch this node's announcement, then paste the other program's invite and create the bundle. Linked-local-only: not approval, not authentication.",
+        "Հրավիրեք մեկ այլ AWE ծրագիր կապվել այս հաշվի տակ. ստեղծեք հրավեր, տվեք այն այդ ծրագրին, տեղադրեք նրա ստորագրված փաթեթը և համաստորագրեք: Այստեղ համաձայնելու համար նախ ստացեք այս հանգույցի հայտարարությունը, ապա տեղադրեք մյուս ծրագրի հրավերը և ստեղծեք փաթեթը: Միայն տեղական կապ՝ ոչ հաստատված, ոչ նույնականացում:",
+    );
+    c.add(
+        "oc_enroll_invite_btn",
+        "Create invite",
+        "Ստեղծել հրավեր",
+    );
+    c.add(
+        "oc_enroll_announce_btn",
+        "Fetch my announcement",
+        "Ստանալ իմ հայտարարությունը",
+    );
+    c.add(
+        "oc_enroll_bundle_btn",
+        "Consent (create bundle)",
+        "Համաձայնել (ստեղծել փաթեթ)",
+    );
+    c.add(
+        "oc_enroll_assemble_btn",
+        "Countersign bundle",
+        "Համաստորագրել փաթեթը",
+    );
+    c.add(
+        "oc_enroll_text_ph",
+        "Invite / bundle JSON appears here; paste the other program's invite or bundle here",
+        "Հրավերի / փաթեթի JSON-ը կհայտնվի այստեղ. տեղադրեք մյուս ծրագրի հրավերը կամ փաթեթը այստեղ",
+    );
+    c.add(
+        "oc_enroll_invite_ok",
+        "Invite for {project} created. Give the invite JSON to that program, then paste its bundle here and countersign.",
+        "{project}-ի հրավերը ստեղծված է: Տվեք հրավերի JSON-ը այդ ծրագրին, ապա տեղադրեք նրա փաթեթը այստեղ և համաստորագրեք:",
+    );
+    c.add(
+        "oc_enroll_announce_ok",
+        "Announcement fetched. Now ask the other program to invite AWENET, paste its invite here, and consent.",
+        "Հայտարարությունը ստացված է: Այժմ խնդրեք մյուս ծրագրին հրավիրել AWENET, տեղադրեք նրա հրավերը այստեղ և համաձայնեք:",
+    );
+    c.add(
+        "oc_enroll_bundle_ok",
+        "Bundle created. Give the bundle JSON back to the inviting program to countersign.",
+        "Փաթեթը ստեղծված է: Վերադարձրեք փաթեթի JSON-ը հրավիրող ծրագրին համաստորագրման համար:",
+    );
+    c.add(
+        "oc_enroll_assemble_ok",
+        "Countersigned. The manifest above now enrolls every consenting program; the rest remain not enrolled.",
+        "Համաստորագրված է: Վերևի մանիֆեստն այժմ գրանցում է բոլոր համաձայնած ծրագրերը. մնացածը դեռ գրանցված չեն:",
+    );
+    c.add(
+        "oc_holder_consent_btn",
+        "Approve enrollments (holder consent)",
+        "Հաստատել գրանցումները (տիրոջ համաձայնություն)",
+    );
+    c.add(
+        "oc_holder_consent_ok",
+        "Holder consent signed. The manifest now carries your local approval of exactly its enrollments; this is not third-party approval or authentication.",
+        "Տիրոջ համաձայնությունը ստորագրված է: Մանիֆեստն այժմ կրում է ձեր տեղական հաստատումը հենց իր գրանցումների համար. սա երրորդ կողմի հաստատում կամ նույնականացում չէ:",
+    );
+    c.add(
+        "oc_holder_consent_state",
+        "Holder consent: {status} for {projects} (local approval by the account holder only; not authentication)",
+        "Տիրոջ համաձայնություն՝ {status}՝ {projects}-ի համար (միայն հաշվի տիրոջ տեղական հաստատում. նույնականացում չէ)",
+    );
+    c.add(
+        "oc_enroll_announce_first",
+        "Fetch this node's announcement first, before the other program issues its invite.",
+        "Նախ ստացեք այս հանգույցի հայտարարությունը, մինչև մյուս ծրագիրը հրավեր կտա:",
+    );
+    c.add(
+        "oc_enroll_invite_first",
+        "Create an invite first, then paste the invited program's bundle.",
+        "Նախ ստեղծեք հրավեր, ապա տեղադրեք հրավիրված ծրագրի փաթեթը:",
+    );
+    c.add(
+        "oc_enroll_parse_fail",
+        "That is not valid JSON. Paste the exact invite or bundle JSON.",
+        "Դա վավեր JSON չէ: Տեղադրեք հրավերի կամ փաթեթի ճշգրիտ JSON-ը:",
+    );
+    c.add(
+        "oc_enroll_fail",
+        "Enrollment step refused: {message}",
+        "Գրանցման քայլը մերժվել է՝ {message}",
+    );
+    c.add(
+        "oc_contrib_title",
+        "Measured contribution (testnet)",
+        "Չափված ներդրում (testnet)",
+    );
+    c.add(
+        "oc_contrib_notice",
+        "Testnet accrual accounting only: measured storage, bytes served and uptime. Accrued atoms are not paid and are not a spendable ONECOIN balance; settlement requires the multi-signal verifier path.",
+        "Միայն testnet հաշվառում՝ չափված պահեստ, մատուցված բայթեր և աշխատաժամանակ: Հաշվառված ատոմները չեն վճարվել և ծախսելի ONECOIN մնացորդ չեն. հաշվարկը պահանջում է բազմազդանշան ստուգման ուղին:",
+    );
+    c.add(
+        "oc_contrib_loading",
+        "Loading measured contribution from the node…",
+        "Չափված ներդրումը բեռնվում է հանգույցից…",
+    );
+    c.add(
+        "oc_contrib_offline",
+        "Contribution accounting unavailable — node not connected, so no figures are shown: {message}",
+        "Ներդրման հաշվառումն անհասանելի է՝ հանգույցը միացված չէ, ուստի թվեր չեն ցուցադրվում՝ {message}",
+    );
+    c.add("oc_contrib_refresh", "Refresh", "Թարմացնել");
+    c.add(
+        "oc_contrib_accrue",
+        "Accrue this period (testnet)",
+        "Հաշվառել այս ժամանակահատվածը (testnet)",
+    );
+    c.add(
+        "oc_contrib_accruing",
+        "Accruing measured period…",
+        "Չափված ժամանակահատվածը հաշվառվում է…",
+    );
+    c.add(
+        "oc_contrib_accrued_ok",
+        "Period accrued on testnet (not paid, not spendable). Total accrued: {atoms} testnet atoms in {entries} entries.",
+        "Ժամանակահատվածը հաշվառված է testnet-ում (չվճարված, ոչ ծախսելի): Ընդհանուր հաշվառված՝ {atoms} testnet ատոմ, {entries} գրառում:",
+    );
+    c.add(
+        "oc_contrib_accrue_fail",
+        "Accrual refused/unavailable — nothing was accrued: {message}",
+        "Հաշվառումը մերժվեց/անհասանելի է՝ ոչինչ չի հաշվառվել՝ {message}",
+    );
+    c.add("oc_contrib_network", "Network", "Ցանց");
+    c.add("oc_contrib_payout_status", "Payout status", "Վճարման կարգավիճակ");
+    c.add("oc_contrib_spendable", "Spendable balance?", "Ծախսելի մնացորդ՞");
+    c.add(
+        "oc_contrib_not_spendable",
+        "No — testnet accrual only",
+        "Ոչ՝ միայն testnet հաշվառում",
+    );
+    c.add("oc_contrib_spendable_yes", "Yes (per node)", "Այո (հանգույցի համաձայն)");
+    c.add("oc_contrib_unknown", "unknown", "անհայտ");
+    c.add("oc_contrib_node", "Node", "Հանգույց");
+    c.add("oc_contrib_period", "Measured period", "Չափված ժամանակահատված");
+    c.add(
+        "oc_contrib_stored",
+        "Stored bytes (confirmed on disk)",
+        "Պահված բայթեր (հաստատված սկավառակի վրա)",
+    );
+    c.add(
+        "oc_contrib_served",
+        "Bytes served to peers",
+        "Հանգույցներին մատուցված բայթեր",
+    );
+    c.add("oc_contrib_uptime", "Node uptime", "Հանգույցի աշխատաժամանակ");
+    c.add("oc_contrib_not_measured", "not measured", "չի չափվել");
+    c.add("oc_contrib_bytes", "{count} bytes", "{count} բայթ");
+    c.add("oc_contrib_seconds", "{count} s", "{count} վ");
+    c.add("oc_contrib_atoms", "{count} testnet atoms", "{count} testnet ատոմ");
+    c.add(
+        "oc_contrib_preview",
+        "Accrual preview for this period",
+        "Այս ժամանակահատվածի հաշվառման նախադիտում",
+    );
+    c.add(
+        "oc_contrib_preview_unavailable",
+        "No accrual preview — measurement incomplete: {message}",
+        "Հաշվառման նախադիտում չկա՝ չափումը թերի է՝ {message}",
+    );
+    c.add("oc_contrib_storage_atoms", "Storage", "Պահեստ");
+    c.add("oc_contrib_bandwidth_atoms", "Bandwidth served", "Մատուցված թողունակություն");
+    c.add("oc_contrib_uptime_atoms", "Uptime", "Աշխատաժամանակ");
+    c.add("oc_contrib_total_atoms", "Total preview", "Ընդհանուր նախադիտում");
+    c.add(
+        "oc_contrib_recent",
+        "Accrued testnet ledger",
+        "Հաշվառված testnet մատյան",
+    );
+    c.add(
+        "oc_contrib_accrued_total",
+        "Total accrued (not paid)",
+        "Ընդհանուր հաշվառված (չվճարված)",
+    );
+    c.add("oc_contrib_entries", "Accrued entries", "Հաշվառված գրառումներ");
+    c.add(
+        "oc_contrib_empty",
+        "No accrued entries yet. Accrue a measured period to record the first testnet entry.",
+        "Հաշվառված գրառումներ դեռ չկան: Հաշվառիր չափված ժամանակահատված՝ առաջին testnet գրառումը գրանցելու համար:",
+    );
+    c.add(
+        "oc_contrib_receipts_title",
+        "Settlement receipts (signed, testnet)",
+        "Հաշվարկի անդորրագրեր (ստորագրված, testnet)",
+    );
+    c.add(
+        "oc_contrib_settle",
+        "Issue receipt for latest accrual",
+        "Թողարկել անդորրագիր վերջին հաշվառման համար",
+    );
+    c.add(
+        "oc_contrib_settling",
+        "Issuing signed receipt…",
+        "Ստորագրված անդորրագիրը թողարկվում է…",
+    );
+    c.add(
+        "oc_contrib_settle_ok",
+        "Receipt issued (self-signed, not network-verified, not paid). Receipts: {count}.",
+        "Անդորրագիրը թողարկված է (ինքնաստորագրված, ցանցով չստուգված, չվճարված): Անդորրագրեր՝ {count}:",
+    );
+    c.add(
+        "oc_contrib_settle_fail",
+        "Receipt refused/unavailable — nothing was issued: {message}",
+        "Անդորրագիրը մերժվեց/անհասանելի է՝ ոչինչ չի թողարկվել՝ {message}",
+    );
+    c.add("oc_contrib_receipts_count", "Issued receipts", "Թողարկված անդորրագրեր");
+    c.add("oc_contrib_verifier_kind", "Verifier kind", "Ստուգողի տեսակը");
+    c.add(
+        "oc_contrib_not_network_verified",
+        "No — self-signed locally, not approved by the network",
+        "Ոչ՝ տեղում ինքնաստորագրված, ցանցի կողմից չհաստատված",
+    );
+    c.add("oc_contrib_receipt_latest", "Latest receipt", "Վերջին անդորրագիրը");
+    c.add("oc_contrib_receipt_status", "Signature check", "Ստորագրության ստուգում");
+    c.add("oc_contrib_receipt_expires", "Receipt expires", "Անդորրագիրը լրանում է");
+    c.add(
+        "oc_contrib_receipts_empty",
+        "No settlement receipts yet. Accrue a measured period, then issue its signed receipt.",
+        "Հաշվարկի անդորրագրեր դեռ չկան: Հաշվառիր չափված ժամանակահատված, ապա թողարկիր դրա ստորագրված անդորրագիրը:",
+    );
+    c.add(
+        "oc_contrib_receipts_unavailable",
+        "Receipts unavailable — node not connected, so no receipts are shown: {message}",
+        "Անդորրագրերն անհասանելի են՝ հանգույցը միացված չէ, ուստի անդորրագրեր չեն ցուցադրվում՝ {message}",
+    );
+    c.add("oc_contrib_receipt_export", "Export receipts (JSON)", "Արտահանել անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_receipt_verify",
+        "Verify latest receipt signature",
+        "Ստուգել վերջին անդորրագրի ստորագրությունը",
+    );
+    c.add(
+        "oc_contrib_receipt_verify_ok",
+        "Signature valid against the receipt's own verifier key (self-consistency only; not network-verified, not paid).",
+        "Ստորագրությունը վավեր է անդորրագրի սեփական ստուգողի բանալու նկատմամբ (միայն ինքնահամապատասխանություն՝ ցանցով չստուգված, չվճարված):",
+    );
+    c.add(
+        "oc_contrib_receipt_verify_fail",
+        "Receipt verification failed/unavailable: {message}",
+        "Անդորրագրի ստուգումը ձախողվեց/անհասանելի է՝ {message}",
+    );
+    c.add(
+        "oc_contrib_receipt_none",
+        "No receipt to export or verify yet.",
+        "Դեռ չկա արտահանելու կամ ստուգելու անդորրագիր:",
+    );
+    c.add(
+        "oc_contrib_network_verified",
+        "Yes — signed by an approved verifier (testnet, not paid)",
+        "Այո՝ ստորագրված հաստատված ստուգողի կողմից (testnet, չվճարված)",
+    );
+    c.add(
+        "oc_contrib_enrollment_title",
+        "Verifier enrollment (approval)",
+        "Ստուգողի գրանցում (հաստատում)",
+    );
+    c.add("oc_contrib_approval_status", "This node as verifier", "Այս հանգույցը որպես ստուգող");
+    c.add("oc_contrib_active_verifiers", "Approved verifiers", "Հաստատված ստուգողներ");
+    c.add("oc_contrib_certificate_status", "Verifier certificate", "Ստուգողի վկայական");
+    c.add("oc_contrib_certificate_expires", "Certificate expires (unix)", "Վկայականի ավարտը (unix)");
+    c.add("oc_contrib_pending_requests", "Pending requests", "Սպասող հայտեր");
+    c.add(
+        "oc_contrib_enroll_request",
+        "Request verifier enrollment",
+        "Հայտ ներկայացնել ստուգող դառնալու համար",
+    );
+    c.add(
+        "oc_contrib_enroll_pending",
+        "Enrollment request submitted — pending founder approval. Pending is not approval: receipts stay not network-verified until approved.",
+        "Գրանցման հայտը ներկայացված է՝ սպասում է հիմնադրի հաստատմանը: Սպասելը հաստատում չէ՝ անդորրագրերը մնում են ցանցով չստուգված մինչև հաստատումը:",
+    );
+    c.add(
+        "oc_contrib_enroll_fail",
+        "Enrollment request refused/unavailable — nothing was submitted: {message}",
+        "Գրանցման հայտը մերժվեց/անհասանելի է՝ ոչինչ չի ներկայացվել՝ {message}",
+    );
+    c.add(
+        "oc_contrib_enrollment_unavailable",
+        "Verifier enrollment unavailable — node not connected, so no approval state is shown: {message}",
+        "Ստուգողի գրանցումն անհասանելի է՝ հանգույցը միացված չէ, ուստի հաստատման կարգավիճակ չի ցուցադրվում՝ {message}",
+    );
+    c.add(
+        "oc_contrib_cosign_title",
+        "Remote verifier co-signing",
+        "Հեռավար ստուգողի համաստորագրում",
+    );
+    c.add(
+        "oc_contrib_cosign_notice",
+        "Ask a connected, enrolled remote verifier node to co-sign your self-signed receipt over the peer transport. Only an approved verifier's co-signature makes it network-verified; testnet accounting only — not paid, not spendable.",
+        "Խնդրեք միացված, գրանցված հեռավար ստուգող հանգույցին համաստորագրել ձեր ինքնաստորագրված անդորրագիրը peer տրանսպորտով։ Միայն հաստատված ստուգողի համաստորագրությունն է այն դարձնում ցանցով ստուգված՝ միայն testnet հաշվառում, չվճարված, չծախսվող։",
+    );
+    c.add("oc_contrib_cosign_count", "Co-signed receipts", "Համաստորագրված անդորրագրեր");
+    c.add("oc_contrib_trust_level", "Trust level", "Վստահության մակարդակ");
+    c.add("oc_contrib_co_signer", "Co-signer", "Համաստորագրող");
+    c.add(
+        "oc_contrib_cosign_empty",
+        "No co-signed receipts yet — the latest receipt is self-signed local evidence only, not network-verified.",
+        "Դեռ համաստորագրված անդորրագրեր չկան՝ վերջին անդորրագիրը միայն ինքնաստորագրված տեղական ապացույց է, ցանցով չստուգված։",
+    );
+    c.add(
+        "oc_contrib_cosign_unavailable",
+        "Co-signing status unavailable — node not connected, so no co-signature state is shown: {message}",
+        "Համաստորագրման կարգավիճակն անհասանելի է՝ հանգույցը միացված չէ, ուստի համաստորագրման վիճակ չի ցուցադրվում՝ {message}",
+    );
+    c.add(
+        "oc_contrib_cosign_key_ph",
+        "Remote verifier public key (64 hex)",
+        "Հեռավար ստուգողի հանրային բանալի (64 hex)",
+    );
+    c.add(
+        "oc_contrib_cosign_request",
+        "Request remote co-signing",
+        "Խնդրել հեռավար համաստորագրում",
+    );
+    c.add(
+        "oc_contrib_cosign_requesting",
+        "Asking the remote verifier to co-sign…",
+        "Խնդրվում է հեռավար ստուգողի համաստորագրումը…",
+    );
+    c.add(
+        "oc_contrib_cosign_key_required",
+        "Enter the remote verifier node's public key (64 hex chars) first; the verifier must be a connected peer.",
+        "Նախ մուտքագրեք հեռավար ստուգող հանգույցի հանրային բանալին (64 hex նիշ)՝ ստուգողը պետք է միացված peer լինի։",
+    );
+    c.add(
+        "oc_contrib_cosign_ok",
+        "Remote co-signed and network-verified by an approved verifier (testnet accounting only; not paid, not spendable).",
+        "Հեռավար համաստորագրված և ցանցով ստուգված է հաստատված ստուգողի կողմից (միայն testnet հաշվառում՝ չվճարված, չծախսվող)։",
+    );
+    c.add(
+        "oc_contrib_cosign_not_verified",
+        "Co-signed, but NOT network-verified: this node's founder has not approved that verifier, so nothing was stored. {message}",
+        "Համաստորագրված է, բայց ցանցով ՉԻ ստուգված՝ այս հանգույցի հիմնադիրը չի հաստատել այդ ստուգողին, ուստի ոչինչ չի պահպանվել։ {message}",
+    );
+    c.add(
+        "oc_contrib_cosign_rejected",
+        "Remote verifier refused to co-sign ({reason}): {message}",
+        "Հեռավար ստուգողը մերժեց համաստորագրելը ({reason})՝ {message}",
+    );
+    c.add(
+        "oc_contrib_cosign_fail",
+        "Co-signing request failed/unavailable — receipt stays self-signed, not network-verified: {message}",
+        "Համաստորագրման հայտը ձախողվեց/անհասանելի է՝ անդորրագիրը մնում է ինքնաստորագրված, ցանցով չստուգված՝ {message}",
+    );
+    c.add("oc_contrib_cosign_export", "Export co-signed receipts (JSON)", "Արտահանել համաստորագրված անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_cosign_export_none",
+        "No co-signed receipts to export yet — nothing was downloaded.",
+        "Արտահանելու համաստորագրված անդորրագրեր դեռ չկան՝ ոչինչ չներբեռնվեց։",
+    );
+    c.add("oc_contrib_cosign_import", "Import co-signed receipts (JSON)", "Ներմուծել համաստորագրված անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_cosign_importing",
+        "Importing {count} co-signed receipt(s) — each is stored only if it network-verifies against an approved verifier right now…",
+        "Ներմուծվում է {count} համաստորագրված անդորրագիր՝ յուրաքանչյուրը պահպանվում է միայն հենց հիմա հաստատված ստուգողի կողմից ցանցային ստուգումն անցնելու դեպքում…",
+    );
+    c.add(
+        "oc_contrib_cosign_import_done",
+        "Import finished: {imported} imported (network-verified, testnet only — not paid, not spendable), {rejected} rejected by the node.",
+        "Ներմուծումն ավարտվեց՝ {imported} ներմուծվեց (ցանցով ստուգված, միայն testnet՝ չվճարված, չծախսվող), {rejected} մերժվեց հանգույցի կողմից։",
+    );
+    c.add(
+        "oc_contrib_cosign_import_none",
+        "No co-signed receipts found in that file — nothing was imported. Use an exported co-signed receipts JSON or a single co-signed receipt.",
+        "Այդ ֆայլում համաստորագրված անդորրագրեր չգտնվեցին՝ ոչինչ չներմուծվեց։ Օգտագործեք արտահանված համաստորագրված անդորրագրերի JSON կամ մեկ համաստորագրված անդորրագիր։",
+    );
+    c.add(
+        "oc_contrib_receipt_verify_network_ok",
+        "Network-verified: signed by an approved verifier (testnet accounting only; not paid, not spendable).",
+        "Ցանցով ստուգված է՝ ստորագրված հաստատված ստուգողի կողմից (միայն testnet հաշվառում՝ չվճարված, չծախսվող):",
+    );
+    c.add("oc_contrib_receipt_import", "Import receipts (JSON)", "Ներմուծել անդորրագրերը (JSON)");
+    c.add(
+        "oc_contrib_receipt_importing",
+        "Importing {count} receipt(s) — each is stored only if it network-verifies against an approved verifier…",
+        "Ներմուծվում է {count} անդորրագիր՝ յուրաքանչյուրը պահպանվում է միայն հաստատված ստուգողի կողմից ցանցային ստուգումն անցնելու դեպքում…",
+    );
+    c.add(
+        "oc_contrib_receipt_import_done",
+        "Import finished: {imported} imported (network-verified, testnet only — not paid, not spendable), {rejected} rejected by the node.",
+        "Ներմուծումն ավարտվեց՝ {imported} ներմուծվեց (ցանցով ստուգված, միայն testnet՝ չվճարված, չծախսվող), {rejected} մերժվեց հանգույցի կողմից։",
+    );
+    c.add(
+        "oc_contrib_receipt_import_first_error",
+        "First rejection: {message}",
+        "Առաջին մերժումը՝ {message}",
+    );
+    c.add(
+        "oc_contrib_receipt_import_none",
+        "No receipts found in that file — nothing was imported. Use an exported receipts JSON or a single signed receipt.",
+        "Այդ ֆայլում անդորրագրեր չգտնվեցին՝ ոչինչ չներմուծվեց։ Օգտագործեք արտահանված անդորրագրերի JSON կամ մեկ ստորագրված անդորրագիր։",
+    );
+    c.add(
+        "oc_contrib_receipt_import_bad_json",
+        "That file is not valid JSON — nothing was imported.",
+        "Այդ ֆայլը վավեր JSON չէ՝ ոչինչ չներմուծվեց։",
+    );
+    c.add(
+        "oc_epoch_title",
+        "Monthly coin cycle (epochs)",
+        "Ամսական coin ցիկլ (epoch-ներ)",
+    );
+    c.add(
+        "oc_epoch_notice",
+        "Each epoch is one UTC calendar month. Totals are summed from real measured accrual entries (testnet, not paid, not spendable). The payout schedule is a simulation of when a payout would be scheduled — it pays nothing and promises nothing.",
+        "Յուրաքանչյուր epoch-ը մեկ օրացուցային ամիս է (UTC)։ Ընդհանուրները գումարվում են իրական չափված հաշվառման գրառումներից (testnet, չվճարված, չծախսվող)։ Վճարման ժամանակացույցը սիմուլյացիա է, թե երբ կնշանակվեր վճարումը՝ այն ոչինչ չի վճարում և ոչինչ չի խոստանում։",
+    );
+    c.add(
+        "oc_epoch_unavailable",
+        "Monthly cycle unavailable — node not connected, so no epoch totals are shown: {message}",
+        "Ամսական ցիկլն անհասանելի է՝ հանգույցը միացված չէ, ուստի epoch-ների ընդհանուրներ չեն ցուցադրվում՝ {message}",
+    );
+    c.add("oc_epoch_current", "Current epoch", "Ընթացիկ epoch");
+    c.add("oc_epoch_closes", "Epoch closes (UTC)", "Epoch-ը փակվում է (UTC)");
+    c.add("oc_epoch_status", "Epoch status", "Epoch-ի կարգավիճակ");
+    c.add("oc_epoch_entries", "Accrued entries", "Հաշվառված գրառումներ");
+    c.add(
+        "oc_epoch_straddling",
+        "Entries straddling month start (counted whole, not split)",
+        "Ամսվա սկիզբը հատող գրառումներ (հաշվված ամբողջությամբ, չբաժանված)",
+    );
+    c.add("oc_epoch_total", "Epoch total (testnet)", "Epoch-ի ընդհանուրը (testnet)");
+    c.add(
+        "oc_epoch_served",
+        "Measured bytes served in epoch",
+        "Epoch-ում չափված մատուցված բայթեր",
+    );
+    c.add(
+        "oc_epoch_uptime_total",
+        "Measured uptime in epoch",
+        "Epoch-ում չափված աշխատաժամանակ",
+    );
+    c.add(
+        "oc_epoch_stored_max",
+        "Largest confirmed stored gauge in epoch",
+        "Epoch-ում հաստատված պահեստի ամենամեծ ցուցիչը",
+    );
+    c.add(
+        "oc_epoch_schedule_title",
+        "Payout schedule (simulation only)",
+        "Վճարման ժամանակացույց (միայն սիմուլյացիա)",
+    );
+    c.add(
+        "oc_epoch_simulated_payout",
+        "Simulated payout moment",
+        "Սիմուլացված վճարման պահը",
+    );
+    c.add("oc_epoch_stage", "Simulation stage", "Սիմուլյացիայի փուլը");
+    c.add(
+        "oc_epoch_sim_amount",
+        "Would cover (testnet accrual)",
+        "Կծածկեր (testnet հաշվառում)",
+    );
+    c.add(
+        "oc_epoch_not_paid",
+        "Simulation only — not paid, not spendable, no payout promised",
+        "Միայն սիմուլյացիա՝ չվճարված, չծախսվող, վճարում չի խոստացվում",
+    );
+    c.add(
+        "oc_wallet_cycle_title",
+        "Wallet & monthly cycle",
+        "Դրամապանակ և ամսական ցիկլ",
+    );
+    c.add(
+        "oc_wallet_ledger_balance",
+        "ONECOIN ledger balance (this node's ledger)",
+        "ONECOIN մատյանի մնացորդ (այս հանգույցի մատյանը)",
+    );
+    c.add(
+        "oc_wallet_balance_atoms",
+        "{count} atoms",
+        "{count} ատոմ",
+    );
+    c.add(
+        "oc_wallet_testnet_accrued",
+        "Testnet contribution accrual (separate, not spendable)",
+        "Testnet ներդրման հաշվառում (առանձին, չծախսվող)",
+    );
+    c.add(
+        "oc_wallet_next_simulated",
+        "Next simulated payout (simulation only, not paid)",
+        "Հաջորդ սիմուլացված վճարումը (միայն սիմուլյացիա, չվճարված)",
+    );
+    c.add(
+        "oc_wallet_cycle_unavailable",
+        "Wallet/monthly-cycle data unavailable — node not connected, so no balance or accrual is shown: {message}",
+        "Դրամապանակի/ամսական ցիկլի տվյալներն անհասանելի են՝ հանգույցը միացված չէ, ուստի ոչ մնացորդ, ոչ հաշվառում չի ցուցադրվում՝ {message}",
+    );
+    c.add(
+        "oc_wallet_ledger_note",
+        "Ledger balance and testnet accrual are different things and are never added together here. Accrual becomes spendable only through verifier settlement, which has not happened for these amounts.",
+        "Մատյանի մնացորդը և testnet հաշվառումը տարբեր բաներ են և այստեղ երբեք չեն գումարվում։ Հաշվառումը ծախսելի է դառնում միայն ստուգողի հաշվարկով, ինչը այս գումարների համար չի եղել։",
+    );
+    c.add(
+        "oc_transfer_title",
+        "Testnet coin transfers (wallet to wallet)",
+        "Testnet coin փոխանցումներ (դրամապանակից դրամապանակ)",
+    );
+    c.add(
+        "oc_transfer_notice",
+        "Send accrued testnet atoms to another wallet. The sender is debited at once and gets a signed receipt; when the recipient node is a connected peer the receipt is delivered over the network and credited automatically, otherwise the recipient imports it manually. A transfer is network-verified only when an enrolled verifier attests the sender's verified accrual covers it; otherwise it stays labeled unverified. Testnet accounting only — not paid, not spendable, never minted beyond measured accrual.",
+        "Ուղարկիր հաշվառված testnet ատոմներ մեկ այլ դրամապանակի։ Ուղարկողից գանձվում է անմիջապես, և նա ստանում է ստորագրված անդորրագիր. երբ ստացող հանգույցը միացված peer է, անդորրագիրը առաքվում է ցանցով և մուտքագրվում ավտոմատ, հակառակ դեպքում ստացողը ներմուծում է այն ձեռքով։ Փոխանցումը ցանցով ստուգված է միայն այն ժամանակ, երբ գրանցված ստուգողը հավաստում է, որ ուղարկողի ստուգված հաշվառումը ծածկում է այն. հակառակ դեպքում այն մնում է չստուգված նշված։ Միայն testnet հաշվառում՝ չվճարված, չծախսվող, երբեք չի թողարկվում չափված հաշվառումից ավել։",
+    );
+    c.add(
+        "oc_transfer_loading",
+        "Loading testnet wallet…",
+        "Testnet դրամապանակը բեռնվում է…",
+    );
+    c.add("oc_transfer_wallet_id", "Your wallet id", "Քո դրամապանակի id-ն");
+    c.add(
+        "oc_transfer_accrued",
+        "Accrued from measured contribution (testnet atoms)",
+        "Հաշվառված չափված ներդրումից (testnet ատոմ)",
+    );
+    c.add(
+        "oc_transfer_received",
+        "Received via imported receipts (testnet atoms)",
+        "Ստացված ներմուծված անդորրագրերով (testnet ատոմ)",
+    );
+    c.add(
+        "oc_transfer_sent",
+        "Sent via issued receipts (testnet atoms)",
+        "Ուղարկված տրված անդորրագրերով (testnet ատոմ)",
+    );
+    c.add(
+        "oc_transfer_available",
+        "Available to send (testnet atoms, not spendable money)",
+        "Ուղարկելու համար հասանելի (testnet ատոմ, ոչ ծախսվող փող)",
+    );
+    c.add(
+        "oc_transfer_to_ph",
+        "Recipient wallet id (64 hex)",
+        "Ստացողի դրամապանակի id (64 hex)",
+    );
+    c.add(
+        "oc_transfer_amount_ph",
+        "Amount (testnet atoms)",
+        "Գումարը (testnet ատոմ)",
+    );
+    c.add("oc_transfer_memo_ph", "Memo (optional)", "Նշում (ըստ ցանկության)");
+    c.add(
+        "oc_transfer_send",
+        "Send testnet atoms",
+        "Ուղարկել testnet ատոմներ",
+    );
+    c.add("oc_transfer_sending", "Sending…", "Ուղարկվում է…");
+    c.add(
+        "oc_transfer_required",
+        "Enter a recipient wallet id (64 hex) and a positive whole amount of testnet atoms.",
+        "Մուտքագրիր ստացողի դրամապանակի id (64 hex) և testnet ատոմների դրական ամբողջ գումար։",
+    );
+    c.add(
+        "oc_transfer_sent_ok",
+        "Transfer issued (testnet, not paid). Transfer: {id}",
+        "Փոխանցումը տրված է (testnet, չվճարված)։ Փոխանցում՝ {id}",
+    );
+    c.add(
+        "oc_transfer_replayed",
+        "Already issued earlier with this idempotency key — no second debit. Transfer: {id}",
+        "Արդեն տրված էր այս idempotency բանալիով՝ երկրորդ գանձում չկա։ Փոխանցում՝ {id}",
+    );
+    c.add(
+        "oc_transfer_fail",
+        "Transfer refused, nothing debited: {message}",
+        "Փոխանցումը մերժվեց, ոչինչ չգանձվեց՝ {message}",
+    );
+    c.add(
+        "oc_transfer_history",
+        "Transfer receipts",
+        "Փոխանցումների անդորրագրեր",
+    );
+    c.add(
+        "oc_transfer_empty",
+        "No testnet transfers yet.",
+        "Դեռ testnet փոխանցումներ չկան։",
+    );
+    c.add(
+        "oc_transfer_unavailable",
+        "Testnet wallet unavailable — node not connected, so no balance is shown: {message}",
+        "Testnet դրամապանակն անհասանելի է՝ հանգույցը միացված չէ, ուստի մնացորդ չի ցուցադրվում՝ {message}",
+    );
+    c.add(
+        "oc_transfer_receipt_label",
+        "Signed transfer receipt (give to recipient / paste one addressed to you)",
+        "Ստորագրված փոխանցման անդորրագիր (տուր ստացողին / տեղադրիր քեզ հասցեագրվածը)",
+    );
+    c.add(
+        "oc_transfer_receipt_ph",
+        "Paste a signed transfer receipt JSON addressed to your wallet",
+        "Տեղադրիր քո դրամապանակին հասցեագրված ստորագրված փոխանցման անդորրագրի JSON-ը",
+    );
+    c.add(
+        "oc_transfer_import",
+        "Import receipt (credit my wallet)",
+        "Ներմուծել անդորրագիրը (մուտքագրել իմ դրամապանակին)",
+    );
+    c.add(
+        "oc_transfer_import_ok",
+        "Receipt imported and credited: {count} testnet atoms (testnet only, not paid, not spendable).",
+        "Անդորրագիրը ներմուծվեց և մուտքագրվեց՝ {count} testnet ատոմ (միայն testnet, չվճարված, չծախսվող)։",
+    );
+    c.add(
+        "oc_transfer_import_fail",
+        "Import refused, nothing credited: {message}",
+        "Ներմուծումը մերժվեց, ոչինչ չմուտքագրվեց՝ {message}",
+    );
+    c.add(
+        "oc_transfer_verify",
+        "Verify receipt only (credits nothing)",
+        "Միայն ստուգել անդորրագիրը (ոչինչ չի մուտքագրում)",
+    );
+    c.add(
+        "oc_transfer_verify_valid",
+        "Receipt signature is valid: the named sender signed these testnet terms. This is not paid, not spendable, and credits nothing.",
+        "Անդորրագրի ստորագրությունը վավեր է. նշված ուղարկողը ստորագրել է այս testnet պայմանները։ Սա չվճարված է, չծախսվող և ոչինչ չի մուտքագրում։",
+    );
+    c.add(
+        "oc_transfer_verify_invalid",
+        "Receipt is NOT valid: {message}. Nothing was credited.",
+        "Անդորրագիրը վավեր ՉԷ՝ {message}։ Ոչինչ չմուտքագրվեց։",
+    );
+    c.add(
+        "oc_transfer_verify_fail",
+        "Verification could not run: {message}",
+        "Ստուգումը չհաջողվեց կատարել՝ {message}",
+    );
+    c.add(
+        "oc_transfer_verify_unavailable",
+        "Verification result unavailable: the node reply had no verdict.",
+        "Ստուգման արդյունքը հասանելի չէ. հանգույցի պատասխանը վճիռ չուներ։",
+    );
+    c.add("oc_transfer_verify_id", "Transfer id", "Փոխանցման id");
+    c.add(
+        "oc_transfer_verify_from",
+        "From wallet",
+        "Ուղարկող դրամապանակ",
+    );
+    c.add(
+        "oc_transfer_verify_to",
+        "To wallet",
+        "Ստացող դրամապանակ",
+    );
+    c.add(
+        "oc_transfer_verify_amount",
+        "Amount (testnet atoms)",
+        "Գումար (testnet ատոմ)",
+    );
+    c.add(
+        "oc_transfer_delivery_credited",
+        "Delivered over the network: the recipient node validated and credited it (signed ack received).",
+        "Առաքվել է ցանցով. ստացող հանգույցը ստուգել և մուտքագրել է այն (ստորագրված հաստատում ստացվել է)։",
+    );
+    c.add(
+        "oc_transfer_delivery_already",
+        "Delivered over the network: the recipient had already imported it, so nothing was credited twice.",
+        "Առաքվել է ցանցով. ստացողն արդեն ներմուծել էր այն, այնպես որ ոչինչ երկու անգամ չմուտքագրվեց։",
+    );
+    c.add(
+        "oc_transfer_delivery_not_connected",
+        "Recipient peer is not connected, so network delivery did not happen; deliver later or give the signed receipt below to the recipient wallet to import.",
+        "Ստացող peer-ը միացված չէ, այնպես որ ցանցային առաքում չկատարվեց. առաքիր ավելի ուշ կամ ներքևի ստորագրված անդորրագիրը տուր ստացողի դրամապանակին ներմուծելու համար։",
+    );
+    c.add(
+        "oc_transfer_delivery_failed",
+        "Network delivery was not confirmed by the recipient; the transfer stands, but do not assume the recipient credited it.",
+        "Ցանցային առաքումը ստացողի կողմից չհաստատվեց. փոխանցումը ուժի մեջ է, բայց մի ենթադրիր, որ ստացողը մուտքագրել է այն։",
+    );
+    c.add(
+        "oc_transfer_trust_attested",
+        "network-verified (enrolled verifier attested sender accrual)",
+        "ցանցով ստուգված (գրանցված ստուգողը հավաստել է ուղարկողի հաշվառումը)",
+    );
+    c.add(
+        "oc_transfer_trust_unverified",
+        "unverified (sender signature only, accrual not network-checked)",
+        "չստուգված (միայն ուղարկողի ստորագրությունը, հաշվառումը ցանցով չի ստուգվել)",
+    );
+    c.add(
+        "oc_transfer_received_verified",
+        "Received network-verified (testnet atoms)",
+        "Ստացված ցանցով ստուգված (testnet ատոմ)",
+    );
+    c.add(
+        "oc_transfer_received_unverified",
+        "Received unverified (testnet atoms)",
+        "Ստացված չստուգված (testnet ատոմ)",
+    );
+    c.add(
+        "oc_transfer_verifier_ph",
+        "Verifier public key (64 hex) for sender-honesty check",
+        "Ստուգողի հանրային բանալին (64 hex) ուղարկողի ազնվության ստուգման համար",
+    );
+    c.add(
+        "oc_transfer_attest",
+        "Request verifier check (receipt above)",
+        "Խնդրել ստուգողի ստուգում (վերևի անդորրագիրը)",
+    );
+    c.add(
+        "oc_transfer_attesting",
+        "Asking the verifier peer to check sender honesty…",
+        "Ստուգող peer-ին խնդրում ենք ստուգել ուղարկողի ազնվությունը…",
+    );
+    c.add(
+        "oc_transfer_attest_required",
+        "Paste your sent receipt above and enter the verifier public key (64 hex).",
+        "Տեղադրիր վերևում քո ուղարկած անդորրագիրը և մուտքագրիր ստուգողի հանրային բանալին (64 hex)։",
+    );
+    c.add(
+        "oc_transfer_attest_ok",
+        "Verifier attested sender honesty and it network-verifies here: this transfer is network-verified (testnet only, not paid, not spendable). Deliver it again so the recipient stores the attestation.",
+        "Ստուգողը հավաստել է ուղարկողի ազնվությունը, և այն այստեղ ցանցով ստուգվում է. այս փոխանցումը ցանցով ստուգված է (միայն testnet, չվճարված, չծախսվող)։ Առաքիր այն կրկին, որպեսզի ստացողը պահի հավաստումը։",
+    );
+    c.add(
+        "oc_transfer_attest_not_verified",
+        "Attested, but not network-verified by this node's registry, so it was not stored: {message}",
+        "Հավաստվել է, բայց այս հանգույցի ռեեստրով ցանցով չի ստուգվում, այնպես որ չպահվեց՝ {message}",
+    );
+    c.add(
+        "oc_transfer_attest_fail",
+        "Verifier check refused or unavailable; the transfer stays unverified: {message}",
+        "Ստուգողի ստուգումը մերժվեց կամ անհասանելի է. փոխանցումը մնում է չստուգված՝ {message}",
+    );
+    c.add(
+        "oc_transfer_deliver",
+        "Deliver to recipient peer (receipt above)",
+        "Առաքել ստացող peer-ին (վերևի անդորրագիրը)",
+    );
+    c.add(
+        "oc_transfer_deliver_ok",
+        "Delivery result: {status}.",
+        "Առաքման արդյունքը՝ {status}։",
+    );
+    c.add(
+        "oc_transfer_deliver_fail",
+        "Delivery not confirmed: {message}",
+        "Առաքումը չհաստատվեց՝ {message}",
+    );
+    c.add("oc_transfer_direction_sent", "sent", "ուղարկված");
+    c.add("oc_transfer_direction_received", "received", "ստացված");
     c.add(
         "oc_tiers_title",
         "Contribution hierarchy",

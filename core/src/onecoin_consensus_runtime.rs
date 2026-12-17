@@ -13,7 +13,36 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-pub const ONECOIN_CONSENSUS_STREAM: u32 = 200;
+/// ONECOIN consensus stream. This was historically 200, colliding
+/// with `STORAGE_STREAM`; consensus now owns 208 (the next free id
+/// after receipt co-signing 207). Receivers dual-accept legacy
+/// consensus frames on 200 — demultiplexed by payload, where a
+/// consensus envelope is unambiguous — and reply on whichever
+/// stream the peer used, so old peers keep working during the
+/// transition. New consensus traffic is only ever *initiated* on
+/// 208. See docs/STREAM-200-CONSENSUS-RENUMBER.md.
+pub const ONECOIN_CONSENSUS_STREAM: u32 = 208;
+/// Pre-renumber consensus stream, shared with storage. Accept-only
+/// (plus replies to peers that still send here); never initiate.
+pub const ONECOIN_CONSENSUS_STREAM_LEGACY: u32 = 200;
+
+/// Whether an inbound stream may carry a consensus frame: the
+/// current stream, or the legacy shared stream (payload demux
+/// decides — storage frames on 200 are not consensus).
+pub fn is_consensus_stream(stream: u32) -> bool {
+    stream == ONECOIN_CONSENSUS_STREAM || stream == ONECOIN_CONSENSUS_STREAM_LEGACY
+}
+
+/// Stream to reply on for an inbound consensus frame: answer old
+/// peers on the legacy stream they used (their policy may not
+/// allow 208 yet), everyone else on the current stream.
+pub fn consensus_reply_stream(inbound_stream: u32) -> u32 {
+    if inbound_stream == ONECOIN_CONSENSUS_STREAM_LEGACY {
+        ONECOIN_CONSENSUS_STREAM_LEGACY
+    } else {
+        ONECOIN_CONSENSUS_STREAM
+    }
+}
 pub const MAX_CONSENSUS_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PENDING_BLOCKS: usize = 256;
 const MAX_VOTES_PER_BLOCK: usize = 4096;
@@ -203,5 +232,32 @@ impl OnecoinConsensusRuntime {
 
     pub fn persisted_state(&self) -> &OnecoinFinalizedState {
         &self.state.state
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn consensus_stream_no_longer_collides_with_storage() {
+        assert_eq!(ONECOIN_CONSENSUS_STREAM, 208);
+        assert_eq!(ONECOIN_CONSENSUS_STREAM_LEGACY, 200);
+        assert_eq!(crate::data_plane::STORAGE_STREAM, 200);
+        assert_ne!(ONECOIN_CONSENSUS_STREAM, crate::data_plane::STORAGE_STREAM);
+        // Dual-accept during transition, reply on the peer's stream.
+        assert!(is_consensus_stream(208));
+        assert!(is_consensus_stream(200));
+        assert!(!is_consensus_stream(201));
+        assert_eq!(consensus_reply_stream(200), 200);
+        assert_eq!(consensus_reply_stream(208), 208);
+        // Default policy allows both, with no duplicate ids.
+        let policy = crate::policy::NetworkPolicy::default();
+        assert!(policy.allows_stream(ONECOIN_CONSENSUS_STREAM));
+        assert!(policy.allows_stream(crate::data_plane::STORAGE_STREAM));
+        let mut sorted = policy.allowed_streams.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), policy.allowed_streams.len());
     }
 }

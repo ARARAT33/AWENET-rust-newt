@@ -38,12 +38,15 @@ impl Default for NetworkPolicy {
             allowed_streams: vec![
                 MESSENGER_STREAM,
                 crate::data_plane::STORAGE_STREAM,
-                crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM,
                 ONECOIN_TRANSFER_STREAM,
                 crate::verifier_transport::VERIFIER_TRANSPORT_STREAM,
                 crate::marketplace_sync::MARKETPLACE_SYNC_STREAM,
                 crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM,
                 crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM,
+                crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM,
+                crate::receipt_cosign::RECEIPT_COSIGN_STREAM,
+                crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM,
+                crate::transfer_delivery::TRANSFER_DELIVERY_STREAM,
             ],
         }
     }
@@ -91,16 +94,81 @@ pub fn load_or_create(path: &Path) -> Result<NetworkPolicy, String> {
 
         // Migrate only exact historical default allowlists. Custom operator
         // allowlists remain untouched and must explicitly opt into new streams.
-        let mut legacy_default = NetworkPolicy::default();
-        legacy_default.allowed_streams.retain(|stream| {
-            *stream != crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM
-                && *stream != crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM
-        });
-        let mut network_sync_default = legacy_default.clone();
-        network_sync_default
-            .allowed_streams
-            .push(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM);
-        if policy == legacy_default || policy == network_sync_default {
+        // Historical defaults, oldest first: before network-control sync
+        // (204), with 204 but before user-registry sync (205), with
+        // 204+205 but before peer-identity gossip (206), and with
+        // 204+205+206 but before receipt co-signing (207), and with
+        // 207+208 but before transfer delivery/attestation (209).
+        let historical_default = |excluded: &[u32]| {
+            let mut historical = NetworkPolicy::default();
+            historical
+                .allowed_streams
+                .retain(|stream| !excluded.contains(stream));
+            historical
+        };
+        let gossip = crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM;
+        let cosign = crate::receipt_cosign::RECEIPT_COSIGN_STREAM;
+        let transfer_delivery = crate::transfer_delivery::TRANSFER_DELIVERY_STREAM;
+        let network_control = crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM;
+        let user_registry = crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM;
+        // Pre-renumber defaults listed stream 200 twice (storage +
+        // ONECOIN consensus shared the id) and have no 208; exact
+        // matches migrate so consensus keeps working after the
+        // renumber. Custom allowlists are still untouched: an
+        // operator with a custom list must add 208 explicitly,
+        // while legacy consensus on 200 keeps being accepted.
+        let legacy_shared_200_default = |extra: &[u32]| {
+            let mut legacy = NetworkPolicy::default();
+            legacy.allowed_streams = vec![
+                MESSENGER_STREAM,
+                crate::data_plane::STORAGE_STREAM,
+                crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM_LEGACY,
+                ONECOIN_TRANSFER_STREAM,
+                crate::verifier_transport::VERIFIER_TRANSPORT_STREAM,
+                crate::marketplace_sync::MARKETPLACE_SYNC_STREAM,
+            ];
+            legacy.allowed_streams.extend_from_slice(extra);
+            legacy
+        };
+        // Stream order in the file is not meaningful, so historical
+        // defaults match as multisets (duplicates still count: the
+        // pre-renumber default really listed 200 twice).
+        let is_historical = |candidate: &NetworkPolicy| {
+            let mut sorted = policy.clone();
+            sorted.allowed_streams.sort_unstable();
+            let mut expected = candidate.clone();
+            expected.allowed_streams.sort_unstable();
+            sorted == expected
+        };
+        if is_historical(&historical_default(&[
+            network_control,
+            user_registry,
+            gossip,
+            cosign,
+            transfer_delivery,
+        ])) || is_historical(&historical_default(&[
+            user_registry,
+            gossip,
+            cosign,
+            transfer_delivery,
+        ])) || is_historical(&historical_default(&[gossip, cosign, transfer_delivery]))
+            || is_historical(&historical_default(&[cosign, transfer_delivery]))
+            || is_historical(&historical_default(&[transfer_delivery]))
+            || is_historical(&legacy_shared_200_default(&[]))
+            || is_historical(&legacy_shared_200_default(&[network_control]))
+            || is_historical(&legacy_shared_200_default(&[network_control, user_registry]))
+            || is_historical(&legacy_shared_200_default(&[
+                network_control,
+                user_registry,
+                gossip,
+            ]))
+            || is_historical(&legacy_shared_200_default(&[
+                network_control,
+                user_registry,
+                gossip,
+                cosign,
+            ]))
+        {
             policy = NetworkPolicy::default();
             save(&policy, path)?;
         }
@@ -157,6 +225,9 @@ mod tests {
         assert!(policy.allows_stream(crate::marketplace_sync::MARKETPLACE_SYNC_STREAM));
         assert!(policy.allows_stream(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM));
         assert!(policy.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(policy.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
+        assert!(policy.allows_stream(crate::receipt_cosign::RECEIPT_COSIGN_STREAM));
+        assert!(policy.allows_stream(crate::transfer_delivery::TRANSFER_DELIVERY_STREAM));
         assert!(!policy.allows_stream(999_999));
     }
 
@@ -184,12 +255,18 @@ mod tests {
         legacy.allowed_streams.retain(|stream| {
             *stream != crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM
                 && *stream != crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM
+                && *stream != crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM
+                && *stream != crate::receipt_cosign::RECEIPT_COSIGN_STREAM
+                && *stream != crate::transfer_delivery::TRANSFER_DELIVERY_STREAM
         });
         save(&legacy, &legacy_path).unwrap();
 
         let migrated = load_or_create(&legacy_path).unwrap();
         assert!(migrated.allows_stream(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM));
         assert!(migrated.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(migrated.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
+        assert!(migrated.allows_stream(crate::receipt_cosign::RECEIPT_COSIGN_STREAM));
+        assert!(migrated.allows_stream(crate::transfer_delivery::TRANSFER_DELIVERY_STREAM));
 
         let previous_network_sync_path = root.join("previous-network-sync-policy.json");
         let mut previous_network_sync = legacy.clone();
@@ -199,6 +276,32 @@ mod tests {
         save(&previous_network_sync, &previous_network_sync_path).unwrap();
         let migrated_again = load_or_create(&previous_network_sync_path).unwrap();
         assert!(migrated_again.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(migrated_again.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
+
+        // The immediately previous default (204+205+206, before
+        // receipt co-signing stream 207 existed) also migrates.
+        let previous_default_path = root.join("previous-default-policy.json");
+        let mut previous_default = NetworkPolicy::default();
+        previous_default.allowed_streams.retain(|stream| {
+            *stream != crate::receipt_cosign::RECEIPT_COSIGN_STREAM
+                && *stream != crate::transfer_delivery::TRANSFER_DELIVERY_STREAM
+        });
+        save(&previous_default, &previous_default_path).unwrap();
+        let migrated_gossip = load_or_create(&previous_default_path).unwrap();
+        assert!(migrated_gossip.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
+        assert!(migrated_gossip.allows_stream(crate::receipt_cosign::RECEIPT_COSIGN_STREAM));
+        assert!(migrated_gossip.allows_stream(crate::transfer_delivery::TRANSFER_DELIVERY_STREAM));
+
+        // The immediately previous default (through consensus 208,
+        // before transfer delivery stream 209 existed) also migrates.
+        let before_209_path = root.join("before-209-policy.json");
+        let mut before_209 = NetworkPolicy::default();
+        before_209.allowed_streams.retain(|stream| {
+            *stream != crate::transfer_delivery::TRANSFER_DELIVERY_STREAM
+        });
+        save(&before_209, &before_209_path).unwrap();
+        let migrated_209 = load_or_create(&before_209_path).unwrap();
+        assert!(migrated_209.allows_stream(crate::transfer_delivery::TRANSFER_DELIVERY_STREAM));
 
         let custom_path = root.join("custom-policy.json");
         let mut custom = legacy;
@@ -207,7 +310,31 @@ mod tests {
         let preserved = load_or_create(&custom_path).unwrap();
         assert!(!preserved.allows_stream(crate::network_control_sync::NETWORK_CONTROL_SYNC_STREAM));
         assert!(!preserved.allows_stream(crate::user_registry_sync::USER_REGISTRY_SYNC_STREAM));
+        assert!(!preserved.allows_stream(crate::peer_identity::PEER_IDENTITY_GOSSIP_STREAM));
+        assert!(!preserved.allows_stream(crate::receipt_cosign::RECEIPT_COSIGN_STREAM));
+        assert!(!preserved.allows_stream(crate::transfer_delivery::TRANSFER_DELIVERY_STREAM));
         assert_eq!(preserved.max_message_bytes, custom.max_message_bytes);
+
+        // Pre-renumber default: stream 200 listed twice (storage +
+        // consensus), no 208. It migrates to the current default.
+        let shared_200_path = root.join("shared-200-policy.json");
+        let mut shared_200 = NetworkPolicy::default();
+        shared_200.allowed_streams = vec![100, 200, 200, 201, 202, 203, 204, 205, 206, 207];
+        save(&shared_200, &shared_200_path).unwrap();
+        let migrated_208 = load_or_create(&shared_200_path).unwrap();
+        assert_eq!(migrated_208, NetworkPolicy::default());
+        assert!(migrated_208
+            .allows_stream(crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM));
+        // A custom policy that merely resembles it (different
+        // limits) is preserved untouched, duplicate and all.
+        let custom_shared_path = root.join("custom-shared-200-policy.json");
+        let mut custom_shared = shared_200;
+        custom_shared.max_message_bytes /= 2;
+        save(&custom_shared, &custom_shared_path).unwrap();
+        let preserved_shared = load_or_create(&custom_shared_path).unwrap();
+        assert_eq!(preserved_shared, custom_shared);
+        assert!(!preserved_shared
+            .allows_stream(crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM));
 
         let _ = fs::remove_dir_all(root);
     }

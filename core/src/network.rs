@@ -3,6 +3,9 @@ use crate::{
     defense::{DefenseDecision, PeerDefense},
     identity::Identity,
     limits::{IpAdmission, PeerAdmission},
+    nat_traversal::{
+        attempt_transport_hole_punch, TransportPunchConfig, TransportPunchReport,
+    },
     replay::ReplayGuard,
 };
 use chacha20poly1305::{
@@ -56,6 +59,19 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn data_admission_cost(payload_len: usize) -> u64 {
     1u64.saturating_add((payload_len / 4096) as u64)
+}
+
+/// Fresh X25519 secret seeded from the OS RNG.
+///
+/// x25519-dalek 3's `random_from_rng` needs rand_core 0.10's CryptoRng,
+/// while workspace rand 0.8's OsRng is rand_core 0.6; seeding from OsRng
+/// bytes directly uses the same entropy source.
+fn random_static_secret() -> StaticSecret {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let secret = StaticSecret::from(bytes);
+    bytes.fill(0);
+    secret
 }
 
 /// X25519 Diffie-Hellman that fails closed on low-order peer public keys.
@@ -213,7 +229,7 @@ pub fn encrypt_layer(payload: &[u8], recipient_pk: &[u8; 32]) -> Result<Vec<u8>,
     if payload.len() > MAX_ONION_PAYLOAD {
         return Err(NetworkError::FrameTooLarge);
     }
-    let secret = StaticSecret::random_from_rng(OsRng);
+    let secret = random_static_secret();
     let ephemeral_pk = XPublic::from(&secret).to_bytes();
     let shared = contributory_shared_secret(&secret, recipient_pk)?;
     let hk = Hkdf::<Sha256>::new(Some(b"AWE/A2P2/ONION-SALT/v1"), &shared);
@@ -494,7 +510,7 @@ async fn handshake(
     advertised_addr: SocketAddr,
     initiator: bool,
 ) -> Result<SecureConnection, NetworkError> {
-    let secret = StaticSecret::random_from_rng(OsRng);
+    let secret = random_static_secret();
     let ephemeral = XPublic::from(&secret).to_bytes();
     let mut nonce = [0u8; 32];
     OsRng.fill_bytes(&mut nonce);
@@ -900,6 +916,8 @@ pub struct Node {
     inbox_bytes: Arc<Mutex<usize>>,
     outbound_limit: Arc<tokio::sync::Semaphore>,
     peer_authorizer: Arc<Mutex<Option<PeerAuthorizer>>>,
+    transport_punch_config: Arc<Mutex<TransportPunchConfig>>,
+    transport_punch_report: Arc<Mutex<TransportPunchReport>>,
 }
 impl Node {
     pub fn new(identity: Identity, listen_addr: SocketAddr) -> Self {
@@ -924,6 +942,62 @@ impl Node {
             inbox_bytes: Arc::new(Mutex::new(0)),
             outbound_limit: Arc::new(tokio::sync::Semaphore::new(MAX_OUTBOUND_CONCURRENCY)),
             peer_authorizer: Arc::new(Mutex::new(None)),
+            transport_punch_config: Arc::new(Mutex::new(TransportPunchConfig::default())),
+            transport_punch_report: Arc::new(Mutex::new(TransportPunchReport::default())),
+        }
+    }
+
+    /// Configure the bounded hole-punch attempt made before each
+    /// outbound connection (see `connect`). Disabled by default; the
+    /// node binary enables it from operator configuration
+    /// (AWENET_STUN_SERVER / AWENET_HOLEPUNCH_TRANSPORT).
+    pub fn set_transport_punch_config(&self, config: TransportPunchConfig) {
+        if let Ok(mut current) = self.transport_punch_config.lock() {
+            *current = config;
+        }
+    }
+
+    pub fn transport_punch_config(&self) -> TransportPunchConfig {
+        self.transport_punch_config
+            .lock()
+            .map(|config| config.clone())
+            .unwrap_or_default()
+    }
+
+    /// Last transport hole-punch outcome, for honest API/UI surfacing.
+    /// `not_attempted` until a connection is made; a punched path is
+    /// only claimed after a real probe ACK (see nat_traversal).
+    pub fn transport_punch_report(&self) -> TransportPunchReport {
+        self.transport_punch_report
+            .lock()
+            .map(|report| report.clone())
+            .unwrap_or_default()
+    }
+
+    /// Best-effort reflexive discovery + hole punch before the direct
+    /// TCP connect. Fail-closed: any outcome other than a probe ACK
+    /// (failed, blocked by environment, not attempted) is recorded in
+    /// the report and the caller proceeds with the existing direct
+    /// TCP path unchanged. This never fails the connection itself.
+    async fn attempt_transport_punch(&self, address: SocketAddr) {
+        let config = self.transport_punch_config();
+        let report = if config.enabled {
+            match tokio::task::spawn_blocking(move || {
+                attempt_transport_hole_punch(address, &config)
+            })
+            .await
+            {
+                Ok(report) => report,
+                Err(error) => TransportPunchReport::not_attempted(
+                    Some(address),
+                    &format!("transport hole-punch task failed: {error}"),
+                ),
+            }
+        } else {
+            attempt_transport_hole_punch(address, &config)
+        };
+        if let Ok(mut current) = self.transport_punch_report.lock() {
+            *current = report;
         }
     }
     pub fn node_descriptor(&self) -> String {
@@ -1231,6 +1305,13 @@ impl Node {
         }
     }
     pub async fn connect(&self, address: SocketAddr) -> Result<SecureConnection, NetworkError> {
+        // Bounded NAT hole-punch attempt first (when operator-enabled);
+        // its honest outcome is recorded for API/UI and every outcome
+        // falls through to the existing direct TCP path below. A
+        // succeeded punch opens the UDP mapping; it does not replace
+        // the authenticated TCP session, and no punched path is
+        // claimed without a probe ACK.
+        self.attempt_transport_punch(address).await;
         let s = timeout(HELLO_TIMEOUT, TcpStream::connect(address))
             .await
             .map_err(|_| NetworkError::Timeout)??;
@@ -1972,7 +2053,7 @@ mod tests {
             encrypt_layer(b"payload", &[0u8; 32]),
             Err(NetworkError::Authentication)
         ));
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = random_static_secret();
         let mut forged_layer = vec![0u8; 32 + 12 + 16];
         forged_layer[32 + 12..].fill(0xAB);
         assert!(matches!(
@@ -1980,7 +2061,7 @@ mod tests {
             Err(NetworkError::Authentication)
         ));
         // A genuine recipient key still works.
-        let recipient = StaticSecret::random_from_rng(OsRng);
+        let recipient = random_static_secret();
         let recipient_pk = XPublic::from(&recipient).to_bytes();
         let layer = encrypt_layer(b"payload", &recipient_pk).unwrap();
         assert_eq!(decrypt_layer(&layer, &recipient).unwrap(), b"payload");
@@ -1988,13 +2069,13 @@ mod tests {
 
     #[test]
     fn triple_blind_onion_routing_3_hops() {
-        let secret_a = StaticSecret::random_from_rng(OsRng);
+        let secret_a = random_static_secret();
         let pk_a = XPublic::from(&secret_a).to_bytes();
 
-        let secret_b = StaticSecret::random_from_rng(OsRng);
+        let secret_b = random_static_secret();
         let pk_b = XPublic::from(&secret_b).to_bytes();
 
-        let secret_c = StaticSecret::random_from_rng(OsRng);
+        let secret_c = random_static_secret();
         let pk_c = XPublic::from(&secret_c).to_bytes();
 
         let req_data = b"POST /api/v1/data HTTP/1.1";
@@ -2449,6 +2530,73 @@ mod tests {
         assert!(node.peer_admission_enforced());
         node.clear_peer_authorizer().unwrap();
         assert!(!node.peer_admission_enforced());
+    }
+
+    /// Transport wiring: connect() attempts the hole punch first when
+    /// enabled, records the honest outcome, and still completes the
+    /// authenticated direct TCP connection when the punch cannot
+    /// succeed (silent UDP peer, or UDP blocked by the environment).
+    #[tokio::test]
+    async fn connect_attempts_hole_punch_and_falls_back_to_direct_tcp() {
+        let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let server = Node::new(
+            Identity::generate(Username::new("punch-fallback-server").unwrap()),
+            address,
+        );
+        let server_for_listener = server.clone();
+        let listener_task = tokio::spawn(async move {
+            let _ = server_for_listener.listen().await;
+        });
+        wait_for_listener(address).await;
+
+        let client = Node::new(
+            Identity::generate(Username::new("punch-fallback-client").unwrap()),
+            "127.0.0.1:0".parse().unwrap(),
+        );
+        // Default: not attempted, and no punched path is claimed.
+        assert_eq!(client.transport_punch_report().status, "not_attempted");
+        let connection = client.connect(address).await.unwrap();
+        assert_eq!(
+            connection.remote_id,
+            *server.identity.public.awe_id.as_bytes()
+        );
+        let report = client.transport_punch_report();
+        assert_eq!(report.status, "not_attempted");
+        assert_eq!(report.attempts, 0);
+        drop(connection);
+
+        // Enabled punch-only: the server has no UDP punch responder,
+        // so this must end failed (or blocked_by_environment where
+        // the sandbox denies UDP) — and TCP fallback must still work.
+        client.set_transport_punch_config(TransportPunchConfig {
+            enabled: true,
+            max_attempts: 2,
+            punch_timeout: Duration::from_millis(120),
+            ..TransportPunchConfig::default()
+        });
+        let connection = client.connect(address).await.unwrap();
+        assert_eq!(
+            connection.remote_id,
+            *server.identity.public.awe_id.as_bytes()
+        );
+        let report = client.transport_punch_report();
+        assert!(
+            report.status == "failed" || report.status == "blocked_by_environment",
+            "unexpected transport punch status {} ({:?})",
+            report.status,
+            report.last_error
+        );
+        assert!(report.attempts >= 1 && report.attempts <= 2);
+        assert_eq!(report.peer.as_deref(), Some(address.to_string().as_str()));
+        assert_eq!(report.fallback, "direct_tcp");
+        eprintln!(
+            "transport punch outcome in this environment: {} attempts={} error={:?}",
+            report.status, report.attempts, report.last_error
+        );
+        drop(connection);
+        listener_task.abort();
     }
 
     #[tokio::test]

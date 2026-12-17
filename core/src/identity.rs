@@ -72,7 +72,14 @@ pub struct Identity {
 }
 impl Identity {
     pub fn generate(username: Username) -> Self {
-        Self::from_signing_key(username, SigningKey::generate(&mut OsRng))
+        // ed25519-dalek 3's SigningKey::generate needs rand_core 0.10's
+        // CryptoRng; workspace rand 0.8's OsRng is rand_core 0.6. Seed the
+        // key from OS RNG bytes directly (what generate does internally).
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let signing_key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        Self::from_signing_key(username, signing_key)
     }
     fn from_signing_key(username: Username, signing_key: SigningKey) -> Self {
         let public_key = signing_key.verifying_key().to_bytes();
@@ -88,6 +95,19 @@ impl Identity {
     }
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.signing_key.sign(message).to_bytes()
+    }
+    /// Strict verification for untrusted announcements (33ID contract
+    /// v1): additionally rejects small-order public keys and
+    /// malleated (non-canonical S) signatures that lax verification
+    /// may accept.
+    pub fn verify_strict(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+        VerifyingKey::from_bytes(public_key)
+            .ok()
+            .and_then(|k| {
+                k.verify_strict(message, &Signature::from_bytes(signature))
+                    .ok()
+            })
+            .is_some()
     }
     pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
         VerifyingKey::from_bytes(public_key)

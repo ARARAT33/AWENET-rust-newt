@@ -1,9 +1,9 @@
+use crate::erasure::{Field, Gf16, Gf8, ReedSolomon};
 use chacha20poly1305::{
     aead::{Aead, KeyInit},
     ChaCha20Poly1305, Key, Nonce,
 };
 use rand_core::{OsRng, RngCore};
-use reed_solomon_erasure::galois_8::ReedSolomon;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -301,15 +301,34 @@ pub fn encode_shards(data: &[u8], policy: &StoragePolicy) -> io::Result<Vec<Vec<
             policy.data_shards + policy.parity_shards
         ]);
     }
-    let shard_len = data.len().div_ceil(policy.data_shards);
+    let mut shard_len = data.len().div_ceil(policy.data_shards);
+    // Policies above 256 total shards use GF(2^16) with 2-byte
+    // symbols (see crate::erasure); round the shard length up to even
+    // so symbols never straddle shard boundaries. The extra padding
+    // sits after the payload in the concatenated data shards, so
+    // callers truncating to the original size are unaffected. At or
+    // below 256 shards the encoding is byte-identical to the previous
+    // external Reed-Solomon crate.
+    if policy.total_shards() > Gf8::ORDER && shard_len % 2 == 1 {
+        shard_len += 1;
+    }
     let mut shards = vec![vec![0u8; shard_len]; policy.data_shards + policy.parity_shards];
     for (i, byte) in data.iter().enumerate() {
         shards[i / shard_len][i % shard_len] = *byte;
     }
-    ReedSolomon::new(policy.data_shards, policy.parity_shards)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Reed-Solomon policy"))?
-        .encode(&mut shards)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "erasure encoding failed"))?;
+    fn encode_with<F: Field>(policy: &StoragePolicy, shards: &mut [Vec<u8>]) -> io::Result<()> {
+        ReedSolomon::<F>::new(policy.data_shards, policy.parity_shards)
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid Reed-Solomon policy")
+            })?
+            .encode(shards)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "erasure encoding failed"))
+    }
+    if policy.total_shards() > Gf8::ORDER {
+        encode_with::<Gf16>(policy, &mut shards)?;
+    } else {
+        encode_with::<Gf8>(policy, &mut shards)?;
+    }
     Ok(shards)
 }
 
@@ -317,10 +336,23 @@ pub fn recover_shards(
     shards: &mut [Option<Vec<u8>>],
     policy: &StoragePolicy,
 ) -> io::Result<Vec<u8>> {
-    let rs = ReedSolomon::new(policy.data_shards, policy.parity_shards)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid Reed-Solomon policy"))?;
-    rs.reconstruct(shards)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "insufficient shards"))?;
+    fn reconstruct_with<F: Field>(
+        policy: &StoragePolicy,
+        shards: &mut [Option<Vec<u8>>],
+    ) -> io::Result<()> {
+        let rs = ReedSolomon::<F>::new(policy.data_shards, policy.parity_shards).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid Reed-Solomon policy")
+        })?;
+        rs.reconstruct(shards)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "insufficient shards"))
+    }
+    // Same field dispatch as encode_shards, keyed on the policy in
+    // the manifest so shards written by either path stay readable.
+    if policy.total_shards() > Gf8::ORDER {
+        reconstruct_with::<Gf16>(policy, shards)?;
+    } else {
+        reconstruct_with::<Gf8>(policy, shards)?;
+    }
     let mut out = Vec::new();
     for shard in shards.iter().take(policy.data_shards) {
         out.extend_from_slice(
@@ -959,6 +991,54 @@ mod tests {
         let recovered = recover_shards(&mut shards, &policy).unwrap();
         assert_eq!(&recovered[..data.len()], &data[..]);
     }
+    #[test]
+    fn hyper_sovereign_policy_encodes_and_recovers() {
+        // 450 data + 550 parity = 1000 shards. The previous external
+        // Reed-Solomon crate rejected totals above 256, so this policy
+        // could never encode; the in-tree GF(2^16) path must roundtrip
+        // including recovery of every data shard from parity alone.
+        let policy = StoragePolicy::hyper_sovereign();
+        let data: Vec<u8> = (0..4500u32).map(|i| (i * 31 + 7) as u8).collect();
+        let encoded = encode_shards(&data, &policy).unwrap();
+        assert_eq!(encoded.len(), 1000);
+        let mut shards = encoded.into_iter().map(Some).collect::<Vec<_>>();
+        for shard in shards.iter_mut().take(policy.data_shards) {
+            *shard = None;
+        }
+        let recovered = recover_shards(&mut shards, &policy).unwrap();
+        assert_eq!(&recovered[..data.len()], &data[..]);
+    }
+
+    #[test]
+    fn above_256_policy_with_odd_shard_len_roundtrips() {
+        // 200 data + 100 parity; payload chosen so the natural shard
+        // length is odd (ceil(1801/200) = 10 -> use 1601 => 9), which
+        // the GF(2^16) path rounds up to even. Recovery truncated to
+        // the original size must reproduce the payload exactly.
+        let policy = StoragePolicy {
+            data_shards: 200,
+            parity_shards: 100,
+            max_chunk_size: 4 * 1024 * 1024,
+            replica_count: 3,
+        };
+        let data: Vec<u8> = (0..1601u32).map(|i| (i * 17 + 3) as u8).collect();
+        let encoded = encode_shards(&data, &policy).unwrap();
+        assert_eq!(encoded.len(), 300);
+        assert!(encoded.iter().all(|shard| shard.len() == 10));
+        let mut shards = encoded.into_iter().map(Some).collect::<Vec<_>>();
+        for index in (0..300).step_by(3) {
+            shards[index] = None;
+        }
+        let recovered = recover_shards(&mut shards, &policy).unwrap();
+        assert_eq!(&recovered[..data.len()], &data[..]);
+        // Insufficient shards still fail closed on this path.
+        let mut too_few = shards;
+        for shard in too_few.iter_mut().take(150) {
+            *shard = None;
+        }
+        assert!(recover_shards(&mut too_few, &policy).is_err());
+    }
+
     fn unique_storage_test_dir(label: &str) -> PathBuf {
         let mut nonce = [0u8; 16];
         OsRng.fill_bytes(&mut nonce);
