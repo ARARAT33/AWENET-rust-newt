@@ -17656,7 +17656,9 @@ mod pending_bounds_tests {
     fn pending_caps_are_finite_and_shards_tighter_than_acks() {
         assert_eq!(MAX_PENDING_ACKS, 4096);
         assert_eq!(MAX_PENDING_SHARDS, 256);
-        const { assert!(MAX_PENDING_SHARDS < MAX_PENDING_ACKS); }
+        const {
+            assert!(MAX_PENDING_SHARDS < MAX_PENDING_ACKS);
+        }
     }
 
     fn push_tracker() -> super::PendingStorageTrackerState {
