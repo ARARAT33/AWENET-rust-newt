@@ -23,12 +23,15 @@ This run made focused Node and desktop changes directly on `main`:
   It passed on earlier main SHA `e7d6b599` in Workspace CI run
   [50291225963](https://github.com/ARARAT33/AWENET/actions/runs/50291225963).
   The same test is being rerun on current SHA `124d6d5`.
-- Current SHA `124d6d5`: Rust format check passed; Linux and Windows
-  workspace builds passed; frontend syntax/UI contracts (125 tests) and
-  architecture integrity passed. Workspace unit/integration tests, product
-  smoke, Clippy, security audit and cross-platform package builds were still
-  running when this entry was written. No result is claimed for those
-  unfinished steps.
+- Current source SHA `124d6d5`: Rust format passed; Linux and Windows
+  workspace build, unit/integration tests, product smoke and Clippy all
+  passed in Workspace CI run [50294251761](https://github.com/ARARAT33/AWENET/actions/runs/50294251761).
+  Linux reported 839 unit/integration tests and Windows 834; each platform
+  ran 9 product-smoke tests, including `three_node_remote_only_storage_recovery`.
+  Frontend syntax/UI contracts passed 125 Node tests and architecture
+  integrity passed. The separate security workflow's `cargo audit` step
+  passed; its locked test step was still running. Cross-platform package
+  builds were in progress: Linux ARM64 had passed and five targets remained.
 - The intermediate formatting attempt `29be321` was rejected by CI because
   a test-call prefix was duplicated; it was corrected in
   `124d6d5`. No history was rewritten.

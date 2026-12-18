@@ -142,20 +142,28 @@ in [Workspace CI run 50291225963](https://github.com/ARARAT33/AWENET/actions/run
 Current-main rerun is tracked separately below. This is three-process
 loopback evidence, not a multi-host WAN or independent-device test.
 
-### Current-main CI at SHA 124d6d5
+### Current-main CI at source SHA 124d6d5
 
 - Rust format: passed — [run 50294251877](https://github.com/ARARAT33/AWENET/actions/runs/50294251877).
-- Linux workspace build: passed.
-- Windows workspace build: passed.
-- Frontend syntax/UI contracts: passed, 125 Node tests.
+- Linux and Windows workspace builds: passed.
+- Linux unit/integration suite: 839 passed, 0 failed.
+- Windows unit/integration suite: 834 passed, 0 failed.
+- Linux and Windows `product_smoke`: 9 passed on each platform, 0 failed.
+  Both logs explicitly show `manifest_replication_ack_round_trip` and
+  `three_node_remote_only_storage_recovery` passing.
+- Linux and Windows Clippy with `-D warnings`: passed.
+- Frontend syntax/UI contracts: 125 Node tests passed.
 - Architecture integrity: passed.
-- Rust unit/integration tests: in progress at log time.
-- `product_smoke`: pending at log time.
-- Clippy: pending at log time.
-- Security audit: pending at log time.
-- Six platform package jobs: in progress at log time.
+- Security workflow: `cargo audit` passed; the workflow's locked test
+  step was still running at the time of this update — [run 50294251798](https://github.com/ARARAT33/AWENET/actions/runs/50294251798).
+- Cross-platform package workflow: Linux ARM64 passed; Android, Linux x64,
+  macOS Intel, macOS Apple Silicon and Windows x64 were still running —
+  [run 50294251869](https://github.com/ARARAT33/AWENET/actions/runs/50294251869).
 
-Do not treat the current SHA as fully validated until the pending jobs finish.
+The source SHA is validated on Linux and Windows for format, build, unit /
+integration tests, product smoke and Clippy. Security workflow completion
+and five package targets remain outstanding; no release or device install
+is implied by these results.
 
 ### Phase 2 audit findings
 

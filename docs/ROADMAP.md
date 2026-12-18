@@ -7,8 +7,8 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Source-present; four workflows are restored on main. Current SHA 124d6d5 has passed Rust format and Linux/Windows workspace builds; unit tests, Clippy and security audit are pending. |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | Source-present; three separate node processes passed remote-only source-loss recovery on SHA e7d6b599 (run 50291225963). Current SHA 124d6d5 has passed format/build; test rerun and Clippy are pending. WAN/multi-host recovery remains unverified. |
+| 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Source-present; current SHA 124d6d5 passed format, Linux/Windows build, unit/integration tests and Clippy. cargo-audit passed; its workflow test step remains in progress. |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | Three independent local processes passed remote-only source-loss recovery on current SHA 124d6d5 on Linux and Windows (run 50294251761). WAN/multi-host recovery, interrupted-transfer resume and repair-after-peer-loss remain open. |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
 | 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | Source-present, not verified — direct/prekey DM E2E and group sender-key E2E are wired into the Node/UI. Remaining: E2E recipient ACK, persistent replay protection, encrypted-at-rest key state and independent-device media tests. |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
