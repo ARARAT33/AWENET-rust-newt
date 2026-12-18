@@ -472,7 +472,7 @@ function render(k){
   panel("Known peers",'<table class="table"><thead><tr><th>Peer</th><th>Address</th><th>Last seen</th><th>State</th></tr></thead><tbody>'+peerRows()+'</tbody></table>','<button class="secondary" id="goNetwork">Manage</button>');
  } else if(k==="node"){
   body='<div class="grid">'+card("Status",live.status.toUpperCase())+card("Identity",live.node_id,"Public AWE identity")+card("Listen",live.node_address,"Local node endpoint")+card("Transport",live.transport,"Active protocol")+'</div>'+
-  panel("Identity",'<div class="list"><div class="list-row"><span>AWE Node ID</span><b>'+esc(live.node_id)+'</b></div><div class="list-row"><span>Listen address</span><b>'+esc(live.node_address)+'</b></div><div class="list-row"><span>Transport</span><b>'+esc(live.transport)+'</b></div><div class="list-row"><span>Known peers</span><b>'+live.peers.length+'</b></div></div>')+
+  panel("Identity",'<div class="list"><div class="list-row"><span>AWE Node ID</span><b style="word-break:break-all">'+esc(live.node_id)+'</b></div><div class="list-row"><span>Listen address</span><b>'+esc(live.node_address)+'</b></div><div class="list-row"><span>Transport</span><b>'+esc(live.transport)+'</b></div><div class="list-row"><span>Known peers</span><b>'+live.peers.length+'</b></div></div>','<button class="secondary" id="copyNodeId">Copy AWE ID</button>')+
   panel("Runtime",'<div class="notice">This screen represents the actual local Rust node. Identity and endpoint values come from the running node API.</div>');
  } else if(k==="network"){
   body=panel("Connect to node",'<div class="peer-form"><input id="peerAddress" placeholder="127.0.0.1:41000"><button class="primary" id="connectBtn">Connect</button></div><div class="muted" style="margin-top:8px">Enter a reachable AWEp2P node address. The Rust node performs bootstrap/discovery.</div>')+
@@ -587,7 +587,8 @@ function bind(k){
  const bg=document.getElementById("browserGo");if(bg)bg.onclick=openBrowser;
  const be=document.getElementById("browserExternal");if(be)be.onclick=()=>openBrowser();
  const bu=document.getElementById("browserUrl");if(bu)bu.addEventListener("keydown",e=>{if(e.key==="Enter")bg?.click()});
- const r=document.getElementById("refreshBtn");if(r)r.onclick=async()=>{r.classList.add("refreshing");r.textContent="Refreshing…";try{await refresh();render(k)}finally{r.classList.remove("refreshing");}};
+ const copyNodeId=document.getElementById("copyNodeId");if(copyNodeId)copyNodeId.onclick=async()=>{try{await navigator.clipboard.writeText(String(live.node_id||""));toast("AWE ID copied")}catch(_){window.prompt("Copy your public AWE ID",String(live.node_id||""))}};
+  const r=document.getElementById("refreshBtn");if(r)r.onclick=async()=>{r.classList.add("refreshing");r.textContent="Refreshing…";try{await refresh();render(k)}finally{r.classList.remove("refreshing");}};
  const g=document.getElementById("goNetwork");if(g)g.onclick=()=>render("network");
  const pr=document.getElementById("peerRefresh");if(pr)pr.onclick=async()=>{await refresh();render("network")};
  const cb=document.getElementById("connectBtn");if(cb)cb.onclick=async()=>{const a=document.getElementById("peerAddress").value.trim();if(!a)return toast("Enter a node address");cb.disabled=true;try{const x=await api("/api/connect?address="+encodeURIComponent(a),{method:"POST"});toast("Bootstrap complete");await refresh();render("network")}catch(e){toast("Connection failed: "+e.message)}finally{cb.disabled=false}};
