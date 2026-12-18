@@ -3493,7 +3493,7 @@ mod tests {
             "public_key": hex::encode(verifier.public.public_key)
         })
         .to_string();
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "POST",
             "/api/founder/verifier/enroll",
             &body,
@@ -3519,7 +3519,7 @@ mod tests {
             "a stranger must not enroll verifiers: {response}"
         );
         // the founder-only window endpoint is gated the same way
-        let (status, _mime, _response) =         let (status, _mime, _response) = handle(
+        let (status, _mime, _response) = handle(
             "POST",
             "/api/founder/verifier/window",
             r#"{"period_secs":3600}"#,
@@ -3557,7 +3557,7 @@ mod tests {
                 "public_key": hex::encode(verifier.public.public_key)
             })
             .to_string();
-            let (status, _mime, response) =             let (status, _mime, response) = handle(
+            let (status, _mime, response) = handle(
                 "POST",
                 "/api/founder/verifier/enroll",
                 &body,
@@ -3580,7 +3580,7 @@ mod tests {
             "public_key": hex::encode(verifier_a.public.public_key)
         })
         .to_string();
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "POST",
             "/api/founder/verifier/enroll",
             &body,
@@ -3599,7 +3599,7 @@ mod tests {
         assert!(response.contains("already enrolled"), "{response}");
 
         // the founder opens a one hour attestation window for this node
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "POST",
             "/api/founder/verifier/window",
             r#"{"period_secs":3600}"#,
@@ -3642,7 +3642,7 @@ mod tests {
                 period_end,
                 usage.clone(),
             );
-            let (status, _mime, response) =             let (status, _mime, response) = handle(
+            let (status, _mime, response) = handle(
                 "POST",
                 "/api/verifier/reports",
                 &report_body(&report),
@@ -3667,7 +3667,7 @@ mod tests {
             period_end,
             usage.clone(),
         );
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "POST",
             "/api/verifier/reports",
             &report_body(&replay),
@@ -3689,7 +3689,7 @@ mod tests {
         forged.pop();
         forged.pop();
         forged.push_str("00\"}");
-        let (status, _mime, _response) =         let (status, _mime, _response) = handle(
+        let (status, _mime, _response) = handle(
             "POST",
             "/api/verifier/reports",
             &forged,
@@ -3708,7 +3708,7 @@ mod tests {
 
         // the public status exposes the consensus the resource economy
         // settles from
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "GET",
             "/api/verifier/net",
             "",
@@ -3790,7 +3790,7 @@ mod tests {
             .unwrap()
             .merge(seller.public.awe_id.as_bytes(), &announce, 1_000)
             .unwrap();
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "GET",
             "/api/storefront/network",
             "",
@@ -3824,7 +3824,7 @@ mod tests {
         let notice = catalog.get("notice").and_then(|v| v.as_str()).unwrap();
         assert!(notice.contains("not an order route"), "{notice}");
         // the established filter surface applies to network listings
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "GET",
             "/api/storefront/network?q=missing",
             "",
@@ -3843,7 +3843,7 @@ mod tests {
         let filtered: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(filtered.get("count").and_then(|v| v.as_u64()), Some(0));
         // an unknown seller filter is a 400, not a silent empty list
-        let (status, _mime, response) =         let (status, _mime, response) = handle(
+        let (status, _mime, response) = handle(
             "GET",
             "/api/storefront/network?seller=not-hex",
             "",
@@ -3871,7 +3871,7 @@ mod tests {
         let verifier_state: VerifierNetState = Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
         let marketplace_state = Arc::new(Mutex::new(RemoteCatalog::new()));
         let call = |method: &str, target: &str| {
-                        handle(
+            handle(
                 method,
                 target,
                 "",
@@ -3950,7 +3950,7 @@ mod tests {
         let ledger: LedgerState = Arc::new(Mutex::new(OnecoinLedger::default()));
         let verifier_state: VerifierNetState = Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
         let call = |method: &str, path: &str, body: &str, who: &Identity| {
-                        handle(
+            handle(
                 method,
                 path,
                 body,
