@@ -15033,22 +15033,27 @@ fn print_status(path: PathBuf) -> Result<()> {
             .map_err(anyhow::Error::msg)?
             .authenticate()
             .map_err(anyhow::Error::msg)?;
-        println!("Product node secret: present at {}", product_secret.display());
+        println!(
+            "Product node secret: present at {}",
+            product_secret.display()
+        );
         println!("Product AWE ID: {}", identity.public.awe_id.to_hex());
     } else {
-        println!("Product node secret: not found at {}", product_secret.display());
+        println!(
+            "Product node secret: not found at {}",
+            product_secret.display()
+        );
     }
     Ok(())
 }
 
 fn print_diagnostics() -> Result<()> {
     let address: SocketAddr = DEFAULT_UI_ADDR.parse().expect("valid default UI address");
-    match std::net::TcpStream::connect_timeout(
-        &address,
-        std::time::Duration::from_millis(500),
-    ) {
+    match std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(500)) {
         Ok(_) => println!("Status: Local AWENET UI/API listener reachable at {address}"),
-        Err(error) => println!("Status: Local AWENET UI/API listener unavailable at {address}: {error}"),
+        Err(error) => {
+            println!("Status: Local AWENET UI/API listener unavailable at {address}: {error}")
+        }
     }
     println!("Metrics: not collected by this CLI command; live metrics are available from the running node API.");
     Ok(())
