@@ -673,11 +673,21 @@ function summarizeStorageUpload(result) {
   const remoteTransfers = Number.isSafeInteger(Number(result && result.sent_remote))
     ? Math.max(0, Number(result.sent_remote))
     : 0;
-  const ackResponses = Math.max(0, remoteTransfers - ackWarnings.length);
+  const confirmedRemote = Number.isSafeInteger(Number(result && result.confirmed_remote))
+    ? Math.max(0, Number(result.confirmed_remote))
+    : 0;
+  const reportedUnconfirmed = Number.isSafeInteger(Number(result && result.unconfirmed_remote))
+    ? Math.max(0, Number(result.unconfirmed_remote))
+    : Math.max(0, remoteTransfers - confirmedRemote);
+  const status = result && result.status;
+  const unconfirmedRemote = Math.max(
+    reportedUnconfirmed,
+    ackWarnings.length,
+    status === "stored_unconfirmed" ? 1 : 0
+  );
   const localWrites = Number.isSafeInteger(Number(result && result.stored_local))
     ? Math.max(0, Number(result.stored_local))
     : 0;
-  const status = result && result.status;
   const fileId = result && typeof result.file_id === "string" ? result.file_id : "unknown file";
   const manifestReplication = Array.isArray(result && result.manifest_replication)
     ? result.manifest_replication : [];
@@ -687,16 +697,16 @@ function summarizeStorageUpload(result) {
   const manifestEvidence = manifestReplication.length
     ? ` Manifest auto-replication ACK-confirmed by ${manifestConfirmed}/${manifestReplication.length} placement peers.`
     : " Manifest auto-replication: no remote placement peers reported.";
-  const evidence = `${localWrites} local shard writes; ${ackResponses} remote ACK responses received (not peer-bound); ${ackWarnings.length} remote ACKs unknown; verified remote replicas: not established.${manifestEvidence}`;
+  const evidence = `${localWrites} local shard writes; ${confirmedRemote} peer-bound durable remote shard placements confirmed; ${unconfirmedRemote} remote shard placements unconfirmed.${manifestEvidence}`;
 
   if (errors.length || status === "partial") {
     return `Partial upload: ${fileId} · ${evidence} ${errors.length} transfer failures.`;
   }
-  if (ackWarnings.length || otherWarnings.length) {
+  if (ackWarnings.length || otherWarnings.length || unconfirmedRemote > 0 || status === "stored_unconfirmed") {
     return `Upload completed with unverified remote state: ${fileId} · ${evidence}`;
   }
   if (status === "stored") {
-    if (ackResponses > 0) return `Upload accepted: ${fileId} · ${evidence}`;
+    if (confirmedRemote > 0) return `Upload stored: ${fileId} · ${evidence}`;
     if (localWrites > 0) {
       return `Stored locally: ${fileId} · ${localWrites} local shard writes; no remote durability is confirmed.${manifestEvidence}`;
     }
@@ -704,7 +714,6 @@ function summarizeStorageUpload(result) {
   }
   return `Upload status unknown: ${fileId} · ${evidence}`;
 }
-
 function toast(t){const e=document.createElement("div");e.className="toast";e.setAttribute("role","status");e.textContent=t;e.style="position:fixed;right:22px;bottom:22px;background:#111829;color:#fff;padding:11px 15px;border-radius:9px;font-size:11px;z-index:10";document.body.appendChild(e);setTimeout(()=>e.remove(),2200)}
 navs.forEach(n=>n.addEventListener("click",e=>{e.preventDefault();render(n.dataset.view)}));
 (async()=>{render("dashboard");await refresh();render("dashboard");setInterval(async()=>{await refresh();if(title.textContent===pages.dashboard[0])render("dashboard")},5000);setInterval(pollCallSignals,1000)})();

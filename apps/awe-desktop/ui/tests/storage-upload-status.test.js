@@ -17,32 +17,36 @@ vm.runInNewContext(
 );
 const summarize = sandbox.summarizeStorageUpload;
 
-test('missing application ACK is never presented as a stored replica', () => {
+test('missing application ACK is never presented as a confirmed remote placement', () => {
   const summary = summarize({
-    status: 'stored',
+    status: 'stored_unconfirmed',
     file_id: 'a'.repeat(64),
     stored_local: 4,
     sent_remote: 2,
+    confirmed_remote: 0,
+    unconfirmed_remote: 2,
     failures: [{ warning: 'remote storage ACK not confirmed' }]
   });
   assert.match(summary, /unverified remote state/);
-  assert.match(summary, /1 remote ACK responses received \(not peer-bound\)/);
-  assert.match(summary, /1 remote ACKs unknown/);
-  assert.match(summary, /verified remote replicas: not established/);
-  assert.doesNotMatch(summary, /^Stored:/);
+  assert.match(summary, /0 peer-bound durable remote shard placements confirmed/);
+  assert.match(summary, /2 remote shard placements unconfirmed/);
+  assert.doesNotMatch(summary, /^Upload stored:/);
 });
 
-test('received ACK responses are not mislabeled as peer-bound replicas', () => {
+test('peer-bound durable ACKs are displayed as confirmed remote shard placements', () => {
   const summary = summarize({
     status: 'stored',
     file_id: 'b'.repeat(64),
     stored_local: 3,
     sent_remote: 2,
+    confirmed_remote: 2,
+    unconfirmed_remote: 0,
     failures: []
   });
-  assert.match(summary, /^Upload accepted:/);
-  assert.match(summary, /2 remote ACK responses received \(not peer-bound\)/);
-  assert.match(summary, /verified remote replicas: not established/);
+  assert.match(summary, /^Upload stored:/);
+  assert.match(summary, /2 peer-bound durable remote shard placements confirmed/);
+  assert.match(summary, /0 remote shard placements unconfirmed/);
+  assert.doesNotMatch(summary, /not peer-bound|verified remote replicas: not established/);
 });
 
 test('local-only success is distinguished from remote durability', () => {
@@ -51,27 +55,44 @@ test('local-only success is distinguished from remote durability', () => {
     file_id: 'c'.repeat(64),
     stored_local: 12,
     sent_remote: 0,
+    confirmed_remote: 0,
+    unconfirmed_remote: 0,
     failures: []
   });
   assert.match(summary, /^Stored locally:/);
   assert.match(summary, /no remote durability is confirmed/);
 });
 
-test('transfer failures remain partial and do not claim storage success', () => {
+test('transfer failures remain partial and preserve confirmed versus unconfirmed counts', () => {
   const summary = summarize({
     status: 'partial',
     file_id: 'd'.repeat(64),
     stored_local: 4,
     sent_remote: 2,
+    confirmed_remote: 1,
+    unconfirmed_remote: 1,
     failures: [
       { error: 'peer disconnected' },
       { warning: 'remote storage ACK not confirmed' }
     ]
   });
   assert.match(summary, /^Partial upload:/);
-  assert.match(summary, /1 remote ACK responses received \(not peer-bound\)/);
-  assert.match(summary, /1 remote ACKs unknown/);
+  assert.match(summary, /1 peer-bound durable remote shard placements confirmed/);
+  assert.match(summary, /1 remote shard placements unconfirmed/);
   assert.match(summary, /1 transfer failures/);
+});
+
+test('legacy responses without confirmation fields fail closed', () => {
+  const summary = summarize({
+    status: 'stored',
+    file_id: 'e'.repeat(64),
+    stored_local: 1,
+    sent_remote: 2,
+    failures: []
+  });
+  assert.match(summary, /0 peer-bound durable remote shard placements confirmed/);
+  assert.match(summary, /2 remote shard placements unconfirmed/);
+  assert.match(summary, /unverified remote state/);
 });
 
 test('upload result is restored after refresh re-renders the storage screen', () => {
@@ -89,8 +110,8 @@ test('upload result is restored after refresh re-renders the storage screen', ()
 
 test('manifest auto-replication counts only ACK-confirmed peers', () => {
   const summary = summarize({
-    status: 'stored', file_id: 'b'.repeat(64), stored_local: 1, sent_remote: 2,
-    failures: [],
+    status: 'stored', file_id: 'b'.repeat(64), stored_local: 1,
+    sent_remote: 2, confirmed_remote: 2, unconfirmed_remote: 0, failures: [],
     manifest_replication: [
       { confirmed: true, ack_status: 'accepted' },
       { confirmed: false, ack_status: 'timeout' },
@@ -98,7 +119,10 @@ test('manifest auto-replication counts only ACK-confirmed peers', () => {
     ]
   });
   assert.match(summary, /Manifest auto-replication ACK-confirmed by 1\/3 placement peers/);
-  const none = summarize({ status: 'stored', file_id: 'b'.repeat(64),
-    stored_local: 1, sent_remote: 0, failures: [] });
+  const none = summarize({
+    status: 'stored', file_id: 'b'.repeat(64),
+    stored_local: 1, sent_remote: 0, confirmed_remote: 0,
+    unconfirmed_remote: 0, failures: []
+  });
   assert.match(none, /no remote placement peers reported/);
 });

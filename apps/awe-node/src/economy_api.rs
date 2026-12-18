@@ -60,6 +60,19 @@ pub type VerifierNetState = Arc<Mutex<VerifierNet>>;
 pub type RemoteCatalogState = Arc<Mutex<RemoteCatalog>>;
 pub type ApiResponse = (&'static str, &'static str, String);
 
+/// Explicit dependencies for the economy HTTP dispatcher. Each state store
+/// remains independently owned and test-injectable; no global singleton is used.
+pub struct ApiContext<'a> {
+    pub identity: &'a Identity,
+    pub ledger: &'a LedgerState,
+    pub economy_state: &'a EconomyState,
+    pub economy_path: &'a Path,
+    pub ledger_path: &'a Path,
+    pub verifier_state: &'a VerifierNetState,
+    pub verifier_path: &'a Path,
+    pub marketplace_state: &'a RemoteCatalogState,
+}
+
 pub const JSON_MIME: &str = "application/json; charset=utf-8";
 const DEFAULT_STORE_FEE_BPS: u16 = 100;
 const DEFAULT_ORDER_EXPIRY_SECS: u64 = 7 * 24 * 60 * 60;
@@ -579,7 +592,6 @@ fn economy_segments(path: &str) -> Option<Vec<&str>> {
 }
 
 /// Entry point used by the node UI server for economy endpoints.
-#[allow(clippy::too_many_arguments)]
 /// Real methods per economy route, mirroring the `handle` match
 /// below arm for arm. This is the single source the UI layer
 /// uses for OPTIONS 204 + Allow and for 405 responses, so the
@@ -638,23 +650,22 @@ pub fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
     })
 }
 
-// The HTTP dispatcher injects each independently-owned state store explicitly;
-// keeping this narrow adapter parameterized avoids global state or hidden
-// singleton dependencies. The node's internal handlers use typed contexts.
-#[allow(clippy::too_many_arguments)]
 pub fn handle(
     method: &str,
     target: &str,
     body: &str,
-    identity: &Identity,
-    ledger: &LedgerState,
-    economy_state: &EconomyState,
-    economy_path: &Path,
-    ledger_path: &Path,
-    verifier_state: &VerifierNetState,
-    verifier_path: &Path,
-    marketplace_state: &RemoteCatalogState,
+    context: ApiContext<'_>,
 ) -> ApiResponse {
+    let ApiContext {
+        identity,
+        ledger,
+        economy_state,
+        economy_path,
+        ledger_path,
+        verifier_state,
+        verifier_path,
+        marketplace_state,
+    } = context;
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path, query),
         None => (target, ""),
@@ -3491,14 +3502,16 @@ mod tests {
             "POST",
             "/api/founder/verifier/enroll",
             &body,
-            &stranger,
-            &ledger,
-            &economy_state,
-            &dir.join("economy.json"),
-            &dir.join("ledger.json"),
-            &verifier_state,
-            &dir.join("verifier-net.json"),
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &stranger,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &dir.join("economy.json"),
+                ledger_path: &dir.join("ledger.json"),
+                verifier_state: &verifier_state,
+                verifier_path: &dir.join("verifier-net.json"),
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "403 Forbidden");
         let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -3515,14 +3528,16 @@ mod tests {
             "POST",
             "/api/founder/verifier/window",
             r#"{"period_secs":3600}"#,
-            &stranger,
-            &ledger,
-            &economy_state,
-            &dir.join("economy.json"),
-            &dir.join("ledger.json"),
-            &verifier_state,
-            &dir.join("verifier-net.json"),
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &stranger,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &dir.join("economy.json"),
+                ledger_path: &dir.join("ledger.json"),
+                verifier_state: &verifier_state,
+                verifier_path: &dir.join("verifier-net.json"),
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "403 Forbidden");
     }
@@ -3548,18 +3563,20 @@ mod tests {
             })
             .to_string();
             let (status, _mime, response) = handle(
-                "POST",
-                "/api/founder/verifier/enroll",
-                &body,
-                &founder,
-                &ledger,
-                &economy_state,
-                &economy_path,
-                &ledger_path,
-                &verifier_state,
-                &verifier_path,
-                &Arc::new(Mutex::new(RemoteCatalog::new())),
-            );
+            "POST",
+            "/api/founder/verifier/enroll",
+            &body,
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
+        );
             assert_eq!(status, "200 OK");
             assert!(response.contains(r#""status":"enrolled""#), "{response}");
         }
@@ -3572,14 +3589,16 @@ mod tests {
             "POST",
             "/api/founder/verifier/enroll",
             &body,
-            &founder,
-            &ledger,
-            &economy_state,
-            &economy_path,
-            &ledger_path,
-            &verifier_state,
-            &verifier_path,
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "400 Bad Request");
         assert!(response.contains("already enrolled"), "{response}");
@@ -3589,14 +3608,16 @@ mod tests {
             "POST",
             "/api/founder/verifier/window",
             r#"{"period_secs":3600}"#,
-            &founder,
-            &ledger,
-            &economy_state,
-            &economy_path,
-            &ledger_path,
-            &verifier_state,
-            &verifier_path,
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "200 OK");
         let opened: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -3627,18 +3648,20 @@ mod tests {
                 usage.clone(),
             );
             let (status, _mime, response) = handle(
-                "POST",
-                "/api/verifier/reports",
-                &report_body(&report),
-                &founder,
-                &ledger,
-                &economy_state,
-                &economy_path,
-                &ledger_path,
-                &verifier_state,
-                &verifier_path,
-                &Arc::new(Mutex::new(RemoteCatalog::new())),
-            );
+            "POST",
+            "/api/verifier/reports",
+            &report_body(&report),
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
+        );
             assert_eq!(status, "200 OK", "{response}");
         }
         // a replay of the same report is a duplicate and never counts twice
@@ -3653,14 +3676,16 @@ mod tests {
             "POST",
             "/api/verifier/reports",
             &report_body(&replay),
-            &founder,
-            &ledger,
-            &economy_state,
-            &economy_path,
-            &ledger_path,
-            &verifier_state,
-            &verifier_path,
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "400 Bad Request");
         assert!(response.contains("already reported"), "{response}");
@@ -3673,14 +3698,16 @@ mod tests {
             "POST",
             "/api/verifier/reports",
             &forged,
-            &founder,
-            &ledger,
-            &economy_state,
-            &economy_path,
-            &ledger_path,
-            &verifier_state,
-            &verifier_path,
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "400 Bad Request");
 
@@ -3690,14 +3717,16 @@ mod tests {
             "GET",
             "/api/verifier/net",
             "",
-            &founder,
-            &ledger,
-            &economy_state,
-            &economy_path,
-            &ledger_path,
-            &verifier_state,
-            &verifier_path,
-            &Arc::new(Mutex::new(RemoteCatalog::new())),
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
         );
         assert_eq!(status, "200 OK");
         let net: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -3770,14 +3799,16 @@ mod tests {
             "GET",
             "/api/storefront/network",
             "",
-            &founder,
-            &ledger,
-            &economy_state,
-            &dir.join("economy.json"),
-            &dir.join("ledger.json"),
-            &verifier_state,
-            &dir.join("verifier-net.json"),
-            &marketplace_state,
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &dir.join("economy.json"),
+                ledger_path: &dir.join("ledger.json"),
+                verifier_state: &verifier_state,
+                verifier_path: &dir.join("verifier-net.json"),
+                marketplace_state: &marketplace_state,
+            },
         );
         assert_eq!(status, "200 OK", "{response}");
         let catalog: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -3802,14 +3833,16 @@ mod tests {
             "GET",
             "/api/storefront/network?q=missing",
             "",
-            &founder,
-            &ledger,
-            &economy_state,
-            &dir.join("economy.json"),
-            &dir.join("ledger.json"),
-            &verifier_state,
-            &dir.join("verifier-net.json"),
-            &marketplace_state,
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &dir.join("economy.json"),
+                ledger_path: &dir.join("ledger.json"),
+                verifier_state: &verifier_state,
+                verifier_path: &dir.join("verifier-net.json"),
+                marketplace_state: &marketplace_state,
+            },
         );
         assert_eq!(status, "200 OK", "{response}");
         let filtered: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -3819,14 +3852,16 @@ mod tests {
             "GET",
             "/api/storefront/network?seller=not-hex",
             "",
-            &founder,
-            &ledger,
-            &economy_state,
-            &dir.join("economy.json"),
-            &dir.join("ledger.json"),
-            &verifier_state,
-            &dir.join("verifier-net.json"),
-            &marketplace_state,
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &dir.join("economy.json"),
+                ledger_path: &dir.join("ledger.json"),
+                verifier_state: &verifier_state,
+                verifier_path: &dir.join("verifier-net.json"),
+                marketplace_state: &marketplace_state,
+            },
         );
         assert_eq!(status, "400 Bad Request", "{response}");
     }
@@ -3842,18 +3877,20 @@ mod tests {
         let marketplace_state = Arc::new(Mutex::new(RemoteCatalog::new()));
         let call = |method: &str, target: &str| {
             handle(
-                method,
-                target,
-                "",
-                &founder,
-                &ledger,
-                &economy_state,
-                &dir.join("economy.json"),
-                &dir.join("ledger.json"),
-                &verifier_state,
-                &dir.join("verifier-net.json"),
-                &marketplace_state,
-            )
+            method,
+            target,
+            "",
+            ApiContext {
+                identity: &founder,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &dir.join("economy.json"),
+                ledger_path: &dir.join("ledger.json"),
+                verifier_state: &verifier_state,
+                verifier_path: &dir.join("verifier-net.json"),
+                marketplace_state: &marketplace_state,
+            },
+        )
         };
         // DELETE on a GET,POST route: 405 naming both methods.
         let (status, _mime, response) = call("DELETE", "/api/awenetwork/tasks");
@@ -3919,18 +3956,20 @@ mod tests {
         let verifier_state: VerifierNetState = Arc::new(Mutex::new(VerifierNet::new(&founder, 0)));
         let call = |method: &str, path: &str, body: &str, who: &Identity| {
             handle(
-                method,
-                path,
-                body,
-                who,
-                &ledger,
-                &economy_state,
-                &economy_path,
-                &ledger_path,
-                &verifier_state,
-                &verifier_path,
-                &Arc::new(Mutex::new(RemoteCatalog::new())),
-            )
+            method,
+            path,
+            body,
+            ApiContext {
+                identity: who,
+                ledger: &ledger,
+                economy_state: &economy_state,
+                economy_path: &economy_path,
+                ledger_path: &ledger_path,
+                verifier_state: &verifier_state,
+                verifier_path: &verifier_path,
+                marketplace_state: &Arc::new(Mutex::new(RemoteCatalog::new())),
+            },
+        )
         };
 
         // Method honesty for the new routes.

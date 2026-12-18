@@ -741,7 +741,7 @@ type TransferNetState = Arc<Mutex<Result<TransferNetNodeState, String>>>;
 /// handler polls this; entries expire and the map is bounded, so
 /// an unsolicited ack/outcome settles nothing.
 enum TransferNetPending {
-    Ack(TransferDeliveryAck),
+    Ack(Box<TransferDeliveryAck>),
     Outcome(Box<TransferAttestOutcome>),
 }
 type TransferNetPendingState = Arc<Mutex<BTreeMap<String, (String, u64, TransferNetPending)>>>;
@@ -3122,6 +3122,7 @@ async fn deliver_receipt_to_recipient(
                 && ack.transfer_id == receipt.transfer_id
                 && ack.verify(now_unix()).is_ok()
             {
+                let ack = *ack;
                 let delivery_status = match ack.status {
                     DeliveryAckStatus::Credited => "credited_by_recipient",
                     DeliveryAckStatus::AlreadyImported => "already_imported_by_recipient",
@@ -10580,14 +10581,16 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                 method,
                 target,
                 body,
-                &node.identity,
-                &onecoin_ledger,
-                &economy,
-                &economy_path,
-                &onecoin_path,
-                &verifier_net,
-                &verifier_net_path,
-                &marketplace_catalog,
+                economy_api::ApiContext {
+                    identity: &node.identity,
+                    ledger: &onecoin_ledger,
+                    economy_state: &economy,
+                    economy_path: &economy_path,
+                    ledger_path: &onecoin_path,
+                    verifier_state: &verifier_net,
+                    verifier_path: &verifier_net_path,
+                    marketplace_state: &marketplace_catalog,
+                },
             );
             // A freshly opened attestation window is announced right
             // away: a window shorter than the transport cycle would
@@ -13397,7 +13400,7 @@ async fn run_product() -> Result<()> {
                                 if pending.len() < 64 {
                                     pending.insert(
                                         format!("ack:{}", ack.transfer_id),
-                                        (hex::encode(sender), now, TransferNetPending::Ack(ack)),
+                                        (hex::encode(sender), now, TransferNetPending::Ack(Box::new(ack))),
                                     );
                                 }
                             }
