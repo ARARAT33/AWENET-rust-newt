@@ -2098,7 +2098,11 @@ mod tests {
         // While the ack window is open nothing is re-planned...
         tracker.record_sent("peer-1", std::slice::from_ref(&key), true, now);
         assert!(tracker
-            .plan("peer-1", std::slice::from_ref(&a), now + GOSSIP_ACK_TIMEOUT_SECS - 1)
+            .plan(
+                "peer-1",
+                std::slice::from_ref(&a),
+                now + GOSSIP_ACK_TIMEOUT_SECS - 1
+            )
             .announcements
             .is_empty());
         // ...but an ack from a different peer settles nothing,
@@ -2130,7 +2134,11 @@ mod tests {
             )
             .announcements
             .is_empty());
-        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + GOSSIP_FULL_REFRESH_SECS);
+        let plan = tracker.plan(
+            "peer-1",
+            std::slice::from_ref(&a),
+            now + GOSSIP_FULL_REFRESH_SECS,
+        );
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a.clone()]);
 
@@ -2144,7 +2152,11 @@ mod tests {
         );
         tracker.retain_connected(&std::collections::BTreeSet::new(), std::slice::from_ref(&a));
         assert_eq!(tracker.record_ack("peer-1", &[key]), 0);
-        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + GOSSIP_FULL_REFRESH_SECS + 5);
+        let plan = tracker.plan(
+            "peer-1",
+            std::slice::from_ref(&a),
+            now + GOSSIP_FULL_REFRESH_SECS + 5,
+        );
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a]);
     }
