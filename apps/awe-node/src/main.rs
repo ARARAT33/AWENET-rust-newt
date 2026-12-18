@@ -14,7 +14,6 @@ use awep2p_core::data_plane::{
     ManifestAckStatus, StorageManifestAck, StorageManifestTransfer, StorageShardAck,
     StorageShardRequest, StorageShardTransfer, MAX_MANIFEST_ACK_REASON_BYTES, STORAGE_STREAM,
 };
-use awep2p_core::diagnostics::{NodeDiagnostics, NodeMetrics};
 use awep2p_core::federation::{
     self, AweNetConfig, AweNodeConfig, DataCentreConfig, DataGroupConfig,
 };
