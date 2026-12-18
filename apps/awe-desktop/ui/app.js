@@ -24,17 +24,7 @@ window.AWEUI.request = async function(path, options={}) {
  } finally { clearTimeout(timer); }
 };
 async function api(path,options={}){
- const controller=new AbortController();
- const timer=setTimeout(()=>controller.abort(),8000);
- try{
-  const r=await fetch(apiBase()+path,{...options,signal:controller.signal,cache:"no-store"});
-  const text=await r.text();
-  if(!r.ok)throw new Error(text||("HTTP "+r.status));
-  try{return JSON.parse(text)}catch(_){throw new Error("Invalid API response")}
- }catch(e){
-  if(e.name==="AbortError")throw new Error("API request timed out");
-  throw e;
- }finally{clearTimeout(timer)}
+ return window.AWEUI.request(path,options);
 }
 const call={pc:null,id:null,remote:null,last:0,seen:new Set(),active:false};
 let activeBrowserObjectUrl=null;
