@@ -465,19 +465,23 @@ fn random_txn() -> [u8; 12] {
 
 /// One STUN Binding exchange on an existing socket (so two servers can
 /// be queried from the same local mapping for NAT classification).
+/// Connecting filters replies to the selected server and makes
+/// `local_addr()` report the route-selected interface rather than a
+/// wildcard address such as 0.0.0.0.
 pub fn stun_query_on(
     socket: &UdpSocket,
     server: SocketAddr,
     timeout: Duration,
 ) -> io::Result<SocketAddr> {
+    socket.connect(server)?;
     let txn = random_txn();
-    socket.send_to(&encode_binding_request(&txn), server)?;
     socket.set_read_timeout(Some(timeout))?;
+    socket.send(&encode_binding_request(&txn))?;
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 2048];
     loop {
-        match socket.recv_from(&mut buf) {
-            Ok((n, _from)) => {
+        match socket.recv(&mut buf) {
+            Ok(n) => {
                 return parse_binding_response(&buf[..n], &txn)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()));
             }
@@ -513,17 +517,25 @@ pub fn discover_reflexive(
         "0.0.0.0:0".parse().unwrap()
     };
     let socket = UdpSocket::bind(bind)?;
-    let local = socket.local_addr()?;
     let reflexive = stun_query_on(&socket, server, timeout)?;
+    let local = socket.local_addr()?;
     let second_reflexive = match second_server {
         Some(second) => Some(stun_query_on(&socket, second, timeout)?),
         None => None,
+    };
+    // Reconnecting the same UDP socket to a second server may select a
+    // different local interface on multi-homed hosts. Such observations
+    // cannot be compared as one NAT mapping, so keep the result unknown.
+    let nat_kind = if socket.local_addr()? == local {
+        classify_nat(local, reflexive, second_reflexive)
+    } else {
+        NatKind::Unknown
     };
     Ok(DiscoveryOutcome {
         local,
         reflexive,
         second_reflexive,
-        nat_kind: classify_nat(local, reflexive, second_reflexive),
+        nat_kind,
     })
 }
 
@@ -549,30 +561,53 @@ pub fn attempt_hole_punch_on(
     nonce: &str,
     timeout: Duration,
 ) -> io::Result<bool> {
+    // Reconnect the same socket used for STUN discovery. The local port
+    // is preserved, while the OS filters inbound datagrams to this peer.
+    socket.connect(peer)?;
     let probe = punch_probe_payload(nonce);
     let expected_ack = punch_ack_payload(nonce);
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 2048];
     loop {
-        socket.send_to(&probe, peer)?;
-        match socket.recv_from(&mut buf) {
-            Ok((n, from)) => {
+        match socket.send(&probe) {
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        match socket.recv(&mut buf) {
+            Ok(n) => {
                 let data = &buf[..n];
-                if from == peer && data == expected_ack.as_slice() {
+                if data == expected_ack.as_slice() {
                     return Ok(true);
                 }
                 if let Some(rest) = data.strip_prefix(PUNCH_PROBE_PREFIX) {
-                    // Answer any well-formed probe so the other side can
-                    // complete too; echo its nonce verbatim.
+                    // Answer the connected peer's probe so both sides can
+                    // complete; the socket's peer filter rejects other senders.
                     let mut ack = PUNCH_ACK_PREFIX.to_vec();
                     ack.extend_from_slice(rest);
-                    let _ = socket.send_to(&ack, from);
+                    let _ = socket.send(&ack);
                 }
             }
             Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
-            }
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                ) => {}
             Err(e) => return Err(e),
         }
         if Instant::now() >= deadline {
@@ -738,6 +773,7 @@ pub fn attempt_transport_hole_punch(
         match stun_query_on(&socket, server, timeout) {
             Ok(reflexive) => {
                 report.reflexive_address = Some(reflexive.to_string());
+                let local = socket.local_addr().ok();
                 let second = match config.second_stun_server {
                     Some(second_server) => match stun_query_on(&socket, second_server, timeout) {
                         Ok(second_reflexive) => Some(second_reflexive),
@@ -749,8 +785,14 @@ pub fn attempt_transport_hole_punch(
                     },
                     None => None,
                 };
-                if let Ok(local) = socket.local_addr() {
-                    report.nat_kind = classify_nat(local, reflexive, second).as_str().to_string();
+                if let Some(local) = local {
+                    let same_local_route = socket.local_addr().ok() == Some(local);
+                    let nat_kind = if same_local_route {
+                        classify_nat(local, reflexive, second)
+                    } else {
+                        NatKind::Unknown
+                    };
+                    report.nat_kind = nat_kind.as_str().to_string();
                 }
             }
             Err(e) => {
@@ -974,30 +1016,38 @@ mod tests {
         assert_eq!(snap.nat_kind, "unknown");
     }
 
-    /// Loopback STUN responder: proves encode/parse over real UDP on
-    /// localhost only. Says nothing about WAN/NAT behaviour.
+    /// Two loopback STUN endpoints prove that the same UDP socket uses
+    /// its route-selected local address and keeps the same mapping across
+    /// both queries. This says nothing about WAN/NAT behaviour.
     #[test]
     fn loopback_stun_discovery() {
         if !udp_loopback_permitted() {
             return;
         }
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let second_server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let server_addr = server.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            // Answer two queries (primary + second server role).
-            for _ in 0..2 {
+        let second_server_addr = second_server.local_addr().unwrap();
+        let respond_once = |server: UdpSocket| {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
                 let (n, from) = server.recv_from(&mut buf).unwrap();
                 let txn = parse_binding_request(&buf[..n]).unwrap();
                 let resp = encode_binding_success_response(&txn, from);
                 server.send_to(&resp, from).unwrap();
-            }
-        });
+            })
+        };
+        let first_handle = respond_once(server);
+        let second_handle = respond_once(second_server);
         let outcome =
-            discover_reflexive(server_addr, Some(server_addr), Duration::from_secs(2)).unwrap();
-        handle.join().unwrap();
-        // On loopback the reflexive address is the local socket itself.
+            discover_reflexive(server_addr, Some(second_server_addr), Duration::from_secs(2))
+                .unwrap();
+        first_handle.join().unwrap();
+        second_handle.join().unwrap();
+        // On loopback the route-selected local socket and both mapped
+        // observations must be exactly the same endpoint.
         assert_eq!(outcome.reflexive.ip(), addr("127.0.0.1:0").ip());
+        assert_eq!(outcome.local, outcome.reflexive);
         assert_eq!(outcome.reflexive, outcome.second_reflexive.unwrap());
         assert_eq!(outcome.nat_kind, NatKind::NoNat);
     }
