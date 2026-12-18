@@ -1,5 +1,19 @@
 # AWENET AI Development Log
 
+## 2026-12-18 - Run 61: main audit after CI restoration (docs only)
+
+Audited main head 768bb9e. The four CI workflows (core,
+cross-platform, format, security-audit) restored on 2026-12-17 are on
+main, and the automated rustfmt commit 475af11 by github-actions[bot]
+proves the format workflow executed. Cargo.lock resolves
+curve25519-dalek 5.1.0, ed25519-dalek 3.0.0, x25519-dalek 3.0.0: the
+vulnerable 4.x line is gone at lock level. This run changed
+documentation only (the execution container has no cargo/rustc, so no
+Rust source was touched): corrected the stale CHANGELOG claim that no
+CI workflow files exist, added docs/AI-DEVELOPMENT-LOG-2026-12-18.md,
+and prepended this entry. Full record, findings and priorities:
+docs/AI-DEVELOPMENT-LOG-2026-12-18.md.
+
 ## 2026-12-13 - Run 51: measured peer latency tracking (core)
 
 Audit: main head 65083923 (Ararat 2026-12-10 merges of #133, #135, #161,
