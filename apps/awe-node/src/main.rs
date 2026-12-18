@@ -109,6 +109,7 @@ const STOREFRONT_JS: &str = include_str!("../../awe-desktop/ui/storefront.js");
 const FOUNDER_JS: &str = include_str!("../../awe-desktop/ui/founder.js");
 const QR_JS: &str = include_str!("../../awe-desktop/ui/vendor/qrcode.js");
 const I18N_JS: &str = include_str!("../../awe-desktop/ui/i18n.js");
+const LAUNCHER_JS: &str = include_str!("../../awe-desktop/ui/launcher.js");
 const DEFAULT_UI_ADDR: &str = "127.0.0.1:41800";
 
 type MessengerLog = Arc<Mutex<Vec<serde_json::Value>>>;
@@ -6645,6 +6646,7 @@ fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
         | "/founder.js"
         | "/vendor/qrcode.js"
         | "/i18n.js"
+        | "/launcher.js"
         | "/api/node"
         | "/api/policy"
         | "/api/status"
@@ -7321,6 +7323,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         "/founder.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", FOUNDER_JS.to_string()),
         "/vendor/qrcode.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", QR_JS.to_string()),
         "/i18n.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", I18N_JS.to_string()),
+        "/launcher.js" if method == "GET" => ("200 OK", "application/javascript; charset=utf-8", LAUNCHER_JS.to_string()),
         "/api/resources/limits" if method == "GET" => {
             let limits = current_resource_limits(&resource_limits);
             ("200 OK", "application/json; charset=utf-8", serde_json::json!({
