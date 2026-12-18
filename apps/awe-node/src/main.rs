@@ -15022,13 +15022,36 @@ fn print_status(path: PathBuf) -> Result<()> {
             format!("Vault not found at {}", path.display())
         }
     );
+
+    // The default desktop product uses node.awesecret, not the optional
+    // password-protected identity.vault used by the explicit run command.
+    // Report both so a healthy desktop identity is not mistaken for a
+    // missing product identity.
+    let data_dir = PathBuf::from(data_dir_for_api());
+    let product_secret = data_dir.join("node.awesecret");
+    if product_secret.exists() {
+        let identity = AweSecret::from_bytes(&fs::read(&product_secret)?)
+            .map_err(anyhow::Error::msg)?
+            .authenticate()
+            .map_err(anyhow::Error::msg)?;
+        println!("Product node secret: present at {}", product_secret.display());
+        println!("Product AWE ID: {}", identity.public.awe_id.to_hex());
+    } else {
+        println!("Product node secret: not found at {}", product_secret.display());
+    }
     Ok(())
 }
+
 fn print_diagnostics() -> Result<()> {
-    let mut d = NodeDiagnostics::new();
-    d.update_metrics(NodeMetrics::default());
-    println!("Status: {:?}", d.status());
-    println!("Metrics: {:?}", d.metrics());
+    let address: SocketAddr = DEFAULT_UI_ADDR.parse().expect("valid default UI address");
+    match std::net::TcpStream::connect_timeout(
+        &address,
+        std::time::Duration::from_millis(500),
+    ) {
+        Ok(_) => println!("Status: Local AWENET UI/API listener reachable at {address}"),
+        Err(error) => println!("Status: Local AWENET UI/API listener unavailable at {address}: {error}"),
+    }
+    println!("Metrics: not collected by this CLI command; live metrics are available from the running node API.");
     Ok(())
 }
 fn run_mesh(port: u16) -> Result<()> {
