@@ -4,6 +4,8 @@
     { id: "developer", label: "Developer", sub: "IDE · publish · manage sites", view: "diagnostics", icon: "</>" },
     { id: "nodes", label: "NODE Dashboard", sub: "Nodes · groups · data centres", view: "federation", icon: "N" },
     { id: "messenger", label: "Messenger", sub: "Direct and group messages", view: "messenger", icon: "M" },
+    { id: "awenetwork", label: "AWENETwork", sub: "Tasks · contributions · submissions", view: "awenetwork", icon: "⚒" },
+    { id: "marketplace", label: "Marketplace", sub: "Products · services · escrow orders", view: "storefront", icon: "◍" },
     { id: "awework", label: "AWEWORK", sub: "Workspace suite · module shell", view: "awework", icon: "W" },
     { id: "onebank", label: "ONEBANK / ONECOIN", sub: "Network economy and ledger", view: "onecoin", icon: "1" },
     { id: "nodesmap", label: "NODESMAP", sub: "Public node and link topology", view: "network", icon: "◎" },
