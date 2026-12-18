@@ -7,14 +7,14 @@ when it is proven end-to-end on independent nodes, not when the code exists.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Source-present; historical CI validated only older commits. Current main has no active GitHub Actions workflows, so ongoing CI maintenance is not established. |
-| 2. Data plane | Content-addressed storage, replication, repair, recovery | Source-present, not verified on current main — bounded peer-bound response correlation, atomic manifest handling and a three-process source-loss recovery test now exist. The test has not run on fccd357; remote durability/recovery is not complete until executed. |
+| 1. Sovereign core | Identity vault, authenticated encrypted transport, hostile-traffic defense | Source-present; four workflows are restored on main. Current SHA 124d6d5 has passed Rust format and Linux/Windows workspace builds; unit tests, Clippy and security audit are pending. |
+| 2. Data plane | Content-addressed storage, replication, repair, recovery | Source-present; three separate node processes passed remote-only source-loss recovery on SHA e7d6b599 (run 50291225963). Current SHA 124d6d5 has passed format/build; test rerun and Clippy are pending. WAN/multi-host recovery remains unverified. |
 | 3. Product orchestration | `product.rs` facade, health score, readiness gates | Done — health score live |
 | 4. Desktop product | Embedded UI, Messenger, calls, groups & channels, Browser, AWEStore | Source-present, not verified — direct/prekey DM E2E and group sender-key E2E are wired into the Node/UI. Remaining: E2E recipient ACK, persistent replay protection, encrypted-at-rest key state and independent-device media tests. |
 | 5. AWENET federation | `.awenode` / `.awedc` / `.dgc` memberships across real nodes | In progress — generation & import shipped, real-network evidence pending |
 | 6. ONECOIN economy | Ledger, wallet transfers, exchange, contribution tiers | Testnet source present — contribution receipts, verifier co-sign and peer-delivered testnet transfers plus two-process tests exist. No spendable/redeemable balance, real payment, independent consensus finality or current-main test execution is proven. |
 | 7. Platform reach | Linux daemon, Windows service, Android, AWEOS | Partial — Tauri discards the sidecar child handle; Android declares native lifecycle methods without matching Rust JNI exports in the current tree; Windows/Linux modules generate service templates rather than managing full lifecycle; AWEOS remains a wrapper. |
-| 8. Release acceptance | Clean-machine release tests, independent-node evidence, published binaries | Open — current main has no .github/workflows, no current CI status, no signed release and no clean-device acceptance. |
+| 8. Release acceptance | Clean-machine release tests, independent-node evidence, published binaries | Open — CI is active again and current-main validation is running; no signed release, clean-machine installation or independent-device acceptance is established. |
 
 ## Next up
 

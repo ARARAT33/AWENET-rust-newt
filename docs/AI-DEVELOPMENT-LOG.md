@@ -1,3 +1,57 @@
+## 2026-12-18 - Run 62: storage evidence, API contexts and CI validation
+
+Audited the actual default `main` branch. CI workflows are present again; the
+current source head is `124d6d5ea2ef0a61eea7169b6e3b359f631347ff`.
+This run made focused Node and desktop changes directly on `main`:
+
+- Boxed both variants of `TransferNetPending` to keep the pending-network
+  enum compact; replaced oversized argument lists with typed
+  `WalletTransferImportContext`, `AutonomousRepairContext` and economy
+  `ApiContext` values. Added explicit aliases for placement jobs and gossip
+  payloads, used `Result::inspect` for persistence side effects, and removed
+  redundant bindings. No broad lint suppression was retained.
+- Updated the desktop storage-upload summary to distinguish transport sends
+  from peer-bound durable remote shard placements using
+  `confirmed_remote` / `unconfirmed_remote`. Legacy responses without those
+  fields fail closed rather than being presented as confirmed replicas.
+- Added/updated storage UI contract tests. The current-main frontend job
+  passed 125 Node tests.
+- Revalidated the three-node remote-only storage test source: it launches
+  three separate `awe-node` child processes on loopback, confirms 24 remote
+  durable shard placements, kills the source, removes its shard objects,
+  restarts it, fetches remote shards, and verifies the reconstructed bytes.
+  It passed on earlier main SHA `e7d6b599` in Workspace CI run
+  [50291225963](https://github.com/ARARAT33/AWENET/actions/runs/50291225963).
+  The same test is being rerun on current SHA `124d6d5`.
+- Current SHA `124d6d5`: Rust format check passed; Linux and Windows
+  workspace builds passed; frontend syntax/UI contracts (125 tests) and
+  architecture integrity passed. Workspace unit/integration tests, product
+  smoke, Clippy, security audit and cross-platform package builds were still
+  running when this entry was written. No result is claimed for those
+  unfinished steps.
+- The intermediate formatting attempt `29be321` was rejected by CI because
+  a test-call prefix was duplicated; it was corrected in
+  `124d6d5`. No history was rewritten.
+
+The repository still has 18 open draft PRs and no open non-PR issues; they
+were inspected read-only and not used. The default branch is `main`. No
+branch was created/checked out, no PR was created, and no force-push occurred.
+
+Important remaining gaps: the Founder-only `/api/network/control` endpoint
+exists, and core tests cover DataGroup/CentreGroup actions, but the desktop UI
+does not call that endpoint; there is no complete user-facing DC/DG/CG
+management flow. Tauri still discards the spawned sidecar child handle;
+Android declares native lifecycle methods without matching Rust JNI exports;
+WAN NAT traversal is unverified. Messenger still needs recipient application
+ACKs, persistent replay protection, safe one-time-prekey consumption and
+encrypted-at-rest secret state. `apps/awe-node/src/main.rs` remains an
+oversized runtime file.
+
+Next priority: finish the current-main Rust validation; then implement a
+session-authorized, signed DC/DG/CG management vertical slice across API and
+desktop UI, without weakening Founder Authority. Full run record:
+`docs/AI-DEVELOPMENT-LOG-2026-12-18.md`.
+
 # AWENET AI Development Log
 
 ## 2026-12-18 - Run 61: main audit after CI restoration (docs only)

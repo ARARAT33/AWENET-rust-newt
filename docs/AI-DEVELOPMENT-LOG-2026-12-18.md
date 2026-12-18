@@ -83,3 +83,114 @@ engineering rules, only reviewed, verifiable work was committed.
 
 No branch or PR was created; no force-push or history rewrite occurred.
 All work was committed directly on `main`.
+
+
+## 2026-12-18 - Run 62: storage evidence and Phase 2 audit
+
+### Main-only repository baseline
+
+- Default branch: `main`; audited source head before this run's edits:
+  `e7d6b5996fcdc3a6a73974f2d5c8a04d0e336446`.
+- Final source/documentation head at the time of this entry:
+  `124d6d5ea2ef0a61eea7169b6e3b359f631347ff`.
+- The tree contains the restored `core.yml`, `cross-platform.yml`,
+  `format.yml` and `security-audit.yml` workflows. There are 18 open
+  draft PRs and zero open non-PR issues. Old PRs were read-only; no branch
+  was checked out or used.
+- No local Rust toolchain is installed in the execution environment. All
+  compile/test claims below are tied to GitHub Actions run IDs.
+
+### Source changes on main
+
+- `11c440b`: first Clippy cleanup pass: typed wallet-import and repair
+  contexts, compact placement/gossip aliases, `Result::inspect`, redundant
+  binding removal, boxed transfer outcome and constant assertion.
+- `09084d3`: rustfmt correction for the constant assertion.
+- `8de196c`: boxed the transfer ACK variant, introduced
+  `economy_api::ApiContext`, converted 14 economy API tests and updated the
+  desktop storage result helper plus its tests.
+- `29be321`: an intermediate formatter pass duplicated the test-call
+  assignment prefix. CI rejected this syntax; it was not hidden or rewritten.
+- `124d6d5`: corrected the formatting transformation. The format workflow
+  passed on this SHA.
+
+### Storage transaction evidence
+
+The current source now includes:
+
+- CSPRNG request IDs and a bounded pending tracker for storage operations.
+- ACK validation bound to the expected authenticated sender, request ID,
+  file ID, shard index and content hash.
+- A one-use transfer-response path that validates the remote shard payload
+  before correlating it to the pending download.
+- Separate bounded pending ACK/transfer maps and operation-specific
+  validation.
+- Upload results that distinguish `sent_remote` from
+  `confirmed_remote` and `unconfirmed_remote`; manifest persistence uses
+  atomic storage helpers and does not silently count planned placements as
+  confirmed.
+- Desktop status text now reports peer-bound durable shard placements and
+  unknown placements separately. Old backend responses lacking confirmation
+  fields fail closed.
+
+The test `three_node_remote_only_storage_recovery` launches three actual
+`awe-node` child processes with separate data directories and loopback
+ports. It confirms 24 remote placements, kills the source, deletes all of
+its local shard objects, restarts it, retrieves remote shards and verifies
+the exact reconstructed payload. This passed on source SHA `e7d6b599`
+in [Workspace CI run 50291225963](https://github.com/ARARAT33/AWENET/actions/runs/50291225963).
+Current-main rerun is tracked separately below. This is three-process
+loopback evidence, not a multi-host WAN or independent-device test.
+
+### Current-main CI at SHA 124d6d5
+
+- Rust format: passed — [run 50294251877](https://github.com/ARARAT33/AWENET/actions/runs/50294251877).
+- Linux workspace build: passed.
+- Windows workspace build: passed.
+- Frontend syntax/UI contracts: passed, 125 Node tests.
+- Architecture integrity: passed.
+- Rust unit/integration tests: in progress at log time.
+- `product_smoke`: pending at log time.
+- Clippy: pending at log time.
+- Security audit: pending at log time.
+- Six platform package jobs: in progress at log time.
+
+Do not treat the current SHA as fully validated until the pending jobs finish.
+
+### Phase 2 audit findings
+
+- Admin/user registry, identity and node lifecycle routes exist, with session
+  and role checks on privileged routes.
+- Data-centre/data-group/centre-group domain actions exist in
+  `core/src/network_control.rs` and have core/product test coverage.
+  The HTTP mutation entry point is Founder/session-authorized
+  `POST /api/network/control`, but the desktop UI has no call to it and
+  does not expose complete DC/DG/CG creation, membership and recovery flows.
+- Site and topology read APIs exist; site publishing/ownership and remote
+  fetch/recovery still need full independent-node acceptance.
+- Tauri `lib.rs` calls `Command::spawn()` but discards the child handle;
+  Android `AweNodeService.kt` declares JNI methods with no matching Rust
+  JNI exports found in the repository; Windows/Linux service modules remain
+  template-level; AWEOS remains an integration wrapper.
+- NAT STUN now uses a route-selected UDP socket and has loopback-level
+  coverage, but WAN NAT traversal/relay is not verified.
+- Messenger still lacks sender-visible recipient application ACK completion,
+  persistent replay protection, safe one-time-prekey consumption ordering,
+  fail-closed secret persistence and encrypted-at-rest prekey/group state.
+
+### Next priorities
+
+1. Record the final outcomes for Workspace CI, product smoke, Clippy,
+   security audit and all six platform builds on SHA `124d6d5`.
+2. Build a real DC/DG/CG management vertical slice: versioned API contract,
+   Founder/session authorization, signed mutation, persistence/recovery,
+  desktop UI states and a two/three-node acceptance test.
+3. Fix Messenger prekey consumption and persistence ordering, then add
+   recipient ACK and persistent replay protection.
+4. Retain and supervise the Tauri sidecar; implement Android JNI exports
+   and device lifecycle tests.
+5. Continue extracting `apps/awe-node/src/main.rs` into focused route and
+   domain modules without changing API contracts.
+
+No branch/PR workflow was used; all source and documentation commits were
+made directly on `main`.
