@@ -4,6 +4,9 @@ const pages={dashboard:["Home","Everything important in one place"],browser:["Br
 let live={status:"starting",node_id:"loading",node_address:"loading",transport:"loading",ui:"connecting",peers:[],node:{},storage:{},security:{},passkeys:{},federation:{},manifests:null,storageHealth:null,verifierNet:null,gossipMetrics:null,topology:null,resourceLimits:null,identityPeers:null,policy:null,lastUpdated:null};
 
 function apiBase(){
+ const tauriRuntime=!!(window.__TAURI_INTERNALS__||window.__TAURI__)||
+  location.protocol==="tauri:"||location.hostname==="tauri.localhost";
+ if(tauriRuntime)return "http://127.0.0.1:41800";
  if(location.protocol==="http:"||location.protocol==="https:")return location.origin;
  return "http://127.0.0.1:41800";
 }
@@ -11,18 +14,28 @@ function apiBase(){
 window.AWEUI = window.AWEUI || {};
 window.AWEUI.apiBase = apiBase;
 window.AWEUI.request = async function(path, options={}) {
- const controller = new AbortController();
- const timer = setTimeout(() => controller.abort(), 10000);
+ const method=String(options.method||"GET").toUpperCase();
+ const retryable=method==="GET";
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),12000);
+ let lastError=null;
  try {
-  const response = await fetch(apiBase() + path, {...options, signal: controller.signal, cache: "no-store"});
-  const body = await response.text();
-  if (!response.ok) throw new Error(body || ("HTTP " + response.status));
-  try { return JSON.parse(body); } catch (_) { throw new Error("Invalid API response"); }
- } catch (error) {
-  if (error.name === "AbortError") throw new Error("AWENET node request timed out");
-  throw error;
- } finally { clearTimeout(timer); }
-};
+  for(let attempt=0;attempt<(retryable?7:1);attempt++){
+   try{
+    const response=await fetch(apiBase()+path,{...options,signal:controller.signal,cache:"no-store"});
+    const body=await response.text();
+    if(!response.ok)throw new Error(body||("HTTP "+response.status));
+    try{return JSON.parse(body)}catch(_){throw new Error("Invalid API response")}
+   }catch(error){
+    lastError=error;
+    if(error.name==="AbortError")throw new Error("AWENET node request timed out");
+    if(!retryable||attempt===6||error instanceof SyntaxError)throw error;
+    await new Promise(resolve=>setTimeout(resolve,350));
+   }
+  }
+  throw lastError||new Error("AWENET node is unavailable");
+ } finally {clearTimeout(timer)}
+}
 async function api(path,options={}){
  return window.AWEUI.request(path,options);
 }
