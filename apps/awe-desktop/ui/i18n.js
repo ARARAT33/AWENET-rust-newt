@@ -39,15 +39,13 @@
   }
 
   function fetchCatalog(code) {
-    return fetch(apiBase() + '/api/i18n/messages?locale=' + encodeURIComponent(code), {
-      headers: { Accept: 'application/json' }
-    })
-      .then(function (res) {
-        if (!res.ok) {
-          throw new Error('i18n HTTP ' + res.status);
-        }
-        return res.json();
-      })
+    var request = window.AWEUI && typeof window.AWEUI.request === 'function'
+      ? window.AWEUI.request('/api/i18n/messages?locale=' + encodeURIComponent(code), { headers: { Accept: 'application/json' } })
+      : fetch(apiBase() + '/api/i18n/messages?locale=' + encodeURIComponent(code), { headers: { Accept: 'application/json' } }).then(function (res) {
+          if (!res.ok) throw new Error('i18n HTTP ' + res.status);
+          return res.json();
+        });
+    return request
       .then(function (body) {
         var map = body && body.messages && typeof body.messages === 'object'
           ? body.messages
