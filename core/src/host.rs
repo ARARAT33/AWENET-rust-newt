@@ -9,9 +9,78 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
+
+const MAX_SITE_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SITE_MANIFEST_FILES: usize = 4096;
+const MAX_SITE_PATH_BYTES: usize = 1024;
+const MAX_SITE_CONTENT_TYPE_BYTES: usize = 256;
+
+fn hosted_file_metadata_is_bounded(file: &HostedFile) -> bool {
+    file.path.len() <= MAX_SITE_PATH_BYTES
+        && file.content_type.len() <= MAX_SITE_CONTENT_TYPE_BYTES
+        && !file.path.chars().any(|character| character.is_control())
+        && !file
+            .content_type
+            .chars()
+            .any(|character| character.is_control())
+}
+
+fn open_regular_manifest(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+
+    // Reject a final-component symlink atomically with the open operation.
+    // A separate symlink_metadata() check followed by File::open() has a
+    // time-of-check/time-of-use race if an untrusted local writer can replace
+    // the directory entry between those calls.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    let file = options.open(path)?;
+    let file_type = file.metadata()?.file_type();
+    if !file_type.is_file() || file_type.is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "site manifest is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_bounded_manifest(path: &Path) -> io::Result<Vec<u8>> {
+    let file = open_regular_manifest(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len > MAX_SITE_MANIFEST_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "site manifest exceeds the 16 MiB size limit",
+        ));
+    }
+
+    let mut bytes = Vec::with_capacity(file_len as usize);
+    file.take(MAX_SITE_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SITE_MANIFEST_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "site manifest grew beyond the 16 MiB size limit while reading",
+        ));
+    }
+    Ok(bytes)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostPolicy {
@@ -98,6 +167,17 @@ impl SiteManifest {
         }
     }
     pub fn sign(&mut self, owner: &Identity) -> io::Result<()> {
+        if self.files.len() > MAX_SITE_MANIFEST_FILES
+            || self
+                .files
+                .iter()
+                .any(|file| !hosted_file_metadata_is_bounded(file))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "site manifest exceeds file-count or metadata limits",
+            ));
+        }
         if !self.owner_identity_is_valid() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -124,6 +204,7 @@ impl SiteManifest {
         if !crate::registry::valid_name(&self.domain)
             || self.version == 0
             || self.files.is_empty()
+            || self.files.len() > MAX_SITE_MANIFEST_FILES
             || self.root_hash != self.calculate_root_hash()
             || !self.owner_identity_is_valid()
         {
@@ -132,7 +213,8 @@ impl SiteManifest {
         let mut paths = BTreeSet::new();
         let mut total = 0u64;
         for file in &self.files {
-            if normalize_path(&file.path).ok().as_deref() != Some(file.path.as_str())
+            if !hosted_file_metadata_is_bounded(file)
+                || normalize_path(&file.path).ok().as_deref() != Some(file.path.as_str())
                 || !paths.insert(file.path.as_str())
                 || file.size > self.policy.max_file_bytes
             {
@@ -227,7 +309,11 @@ impl AweHost {
         owner: &Identity,
         files: Vec<HostedFile>,
     ) -> io::Result<SiteManifest> {
-        if !crate::registry::valid_name(domain) || version == 0 || files.is_empty() {
+        if !crate::registry::valid_name(domain)
+            || version == 0
+            || files.is_empty()
+            || files.len() > MAX_SITE_MANIFEST_FILES
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid site manifest",
@@ -236,6 +322,12 @@ impl AweHost {
         let mut paths = BTreeSet::new();
         let mut total = 0u64;
         for file in &files {
+            if !hosted_file_metadata_is_bounded(file) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "site file path or content type exceeds metadata limits",
+                ));
+            }
             let normalized = normalize_path(&file.path)?;
             if normalized != file.path || !paths.insert(normalized) {
                 return Err(io::Error::new(
@@ -434,6 +526,12 @@ impl AweHost {
         let bytes = serde_json::to_vec_pretty(manifest).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, "manifest serialization failed")
         })?;
+        if bytes.len() as u64 > MAX_SITE_MANIFEST_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "site manifest exceeds the 16 MiB size limit",
+            ));
+        }
         crate::storage::save_manifest(path, &bytes)
     }
     pub fn load_manifest(&self, domain: &str) -> io::Result<SiteManifest> {
@@ -455,7 +553,7 @@ impl AweHost {
         path: &Path,
         expected_domain: &str,
     ) -> io::Result<SiteManifest> {
-        let bytes = fs::read(path)?;
+        let bytes = read_bounded_manifest(path)?;
         let manifest: SiteManifest = serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid host manifest"))?;
         if !crate::registry::valid_name(&manifest.domain)
@@ -698,6 +796,171 @@ mod tests {
 
         let error = host.load_manifest("example.awe").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_manifest_rejects_fifo_manifest_files_without_blocking() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = std::env::temp_dir().join(format!("awe-host-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let host = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        let path = host.manifest_path("fifo-site");
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+
+        // SAFETY: c_path is NUL-terminated and remains alive for the mkfifo call.
+        let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(result, 0);
+        assert!(host.load_manifest("fifo-site").is_err());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_manifest_rejects_symlink_manifest_files() {
+        let root =
+            std::env::temp_dir().join(format!("awe-host-symlink-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut host = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        let owner =
+            Identity::generate(crate::identity::Username::new("symlink-site-owner").unwrap());
+        let hosted = host
+            .publish_file("/index.html", b"symlink target", "text/html")
+            .unwrap();
+        let manifest = host
+            .publish_manifest("symlink-site", 1, &owner, vec![hosted])
+            .unwrap();
+        let target = root.join("target.json");
+        fs::write(&target, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        let path = host.manifest_path("symlink-site");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        assert!(host.load_manifest("symlink-site").is_err());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_manifest_rejects_manifest_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "awe-host-manifest-directory-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let host = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        let path = host.manifest_path("directory-site");
+        fs::create_dir(&path).unwrap();
+
+        assert!(host.load_manifest("directory-site").is_err());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_manifest_rejects_oversized_manifest_files() {
+        let root = std::env::temp_dir().join(format!(
+            "awe-host-oversized-manifest-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let host = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        let path = host.manifest_path("oversized-site");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_SITE_MANIFEST_BYTES + 1).unwrap();
+
+        let error = host.load_manifest("oversized-site").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn garbage_collection_preserves_objects_when_manifest_exceeds_size_limit() {
+        let root =
+            std::env::temp_dir().join(format!("awe-host-oversized-gc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut host = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        let owner = Identity::generate(crate::identity::Username::new("oversized-gc").unwrap());
+        let live = host
+            .publish_file("/index.html", b"live site object", "text/html")
+            .unwrap();
+        let orphan = host
+            .publish_file(
+                "/orphan.bin",
+                b"must remain until safe",
+                "application/octet-stream",
+            )
+            .unwrap();
+        let manifest = host
+            .publish_manifest("bounded-gc-site", 1, &owner, vec![live.clone()])
+            .unwrap();
+        host.save_manifest(&manifest).unwrap();
+        drop(host);
+
+        let oversized_path = root.join("oversized-site.manifest.json");
+        let oversized = fs::File::create(&oversized_path).unwrap();
+        oversized.set_len(MAX_SITE_MANIFEST_BYTES + 1).unwrap();
+
+        let mut reopened = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        assert!(reopened.cleanup_pending());
+        assert_eq!(
+            reopened.store.get(&live.object_id).unwrap(),
+            b"live site object"
+        );
+        assert_eq!(
+            reopened.store.get(&orphan.object_id).unwrap(),
+            b"must remain until safe"
+        );
+
+        fs::remove_file(&oversized_path).unwrap();
+        assert_eq!(reopened.collect_garbage().unwrap(), 1);
+        assert!(!reopened.cleanup_pending());
+        assert_eq!(
+            reopened.store.get(&live.object_id).unwrap(),
+            b"live site object"
+        );
+        assert_eq!(
+            reopened.store.get(&orphan.object_id).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn publish_manifest_rejects_excessive_file_count_and_metadata() {
+        let root =
+            std::env::temp_dir().join(format!("awe-host-manifest-limits-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut host = AweHost::open(&root, 10_000_000, HostPolicy::default()).unwrap();
+        let owner = Identity::generate(crate::identity::Username::new("manifest-limits").unwrap());
+        let file = host
+            .publish_file("/index.html", b"bounded", "text/html")
+            .unwrap();
+
+        let too_many = vec![file.clone(); MAX_SITE_MANIFEST_FILES + 1];
+        let count_error = host
+            .publish_manifest("too-many-files", 1, &owner, too_many)
+            .unwrap_err();
+        assert_eq!(count_error.kind(), io::ErrorKind::InvalidInput);
+
+        let mut long_path = file.clone();
+        long_path.path = format!("/{}", "p".repeat(MAX_SITE_PATH_BYTES));
+        let path_error = host
+            .publish_manifest("long-path", 1, &owner, vec![long_path])
+            .unwrap_err();
+        assert_eq!(path_error.kind(), io::ErrorKind::InvalidInput);
+
+        let mut long_content_type = file;
+        long_content_type.content_type = "t".repeat(MAX_SITE_CONTENT_TYPE_BYTES + 1);
+        let content_type_error = host
+            .publish_manifest("long-content-type", 1, &owner, vec![long_content_type])
+            .unwrap_err();
+        assert_eq!(content_type_error.kind(), io::ErrorKind::InvalidInput);
+
         let _ = fs::remove_dir_all(root);
     }
 
