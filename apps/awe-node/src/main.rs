@@ -135,6 +135,17 @@ enum ManifestAckWait {
 }
 
 type PendingManifestAcks = Arc<Mutex<BTreeMap<ManifestAckKey, (u64, ManifestAckWait)>>>;
+type RemotePlacementOutcome = (
+    usize,
+    usize,
+    Option<serde_json::Value>,
+    Option<serde_json::Value>,
+);
+type RemotePlacementJob = Result<RemotePlacementOutcome, String>;
+type RemotePlacementJobs = tokio::task::JoinSet<RemotePlacementJob>;
+type GossipPayload = (Vec<u8>, Vec<String>);
+type GossipPayloadBatch = Vec<GossipPayload>;
+type GossipPayloadPlan = (GossipPayloadBatch, Vec<String>);
 
 /// Manifest ACK waits are created only by a local replicate request (never
 /// by inbound frames), so a tight bound is plenty; inbound ACKs that match
@@ -731,7 +742,7 @@ type TransferNetState = Arc<Mutex<Result<TransferNetNodeState, String>>>;
 /// an unsolicited ack/outcome settles nothing.
 enum TransferNetPending {
     Ack(TransferDeliveryAck),
-    Outcome(TransferAttestOutcome),
+    Outcome(Box<TransferAttestOutcome>),
 }
 type TransferNetPendingState = Arc<Mutex<BTreeMap<String, (String, u64, TransferNetPending)>>>;
 
@@ -2344,16 +2355,29 @@ fn parse_optional_attestation(
 /// attestation is stored only when it network-verifies against
 /// this node's registry; otherwise the credit stands but stays
 /// labeled unverified. Credits testnet accounting only.
+struct WalletTransferImportContext<'a> {
+    identity: &'a Identity,
+    ledger_state: &'a ContributionAccountingState,
+    transfers_state: &'a CoinTransferState,
+    transfers_path: &'a Path,
+    attest_state: &'a TransferNetState,
+    attest_path: &'a Path,
+    verifier_net: &'a economy_api::VerifierNetState,
+}
+
 fn wallet_transfer_import(
-    identity: &Identity,
     raw_body: &str,
-    ledger_state: &ContributionAccountingState,
-    transfers_state: &CoinTransferState,
-    transfers_path: &Path,
-    attest_state: &TransferNetState,
-    attest_path: &Path,
-    verifier_net: &economy_api::VerifierNetState,
+    context: WalletTransferImportContext<'_>,
 ) -> (&'static str, String) {
+    let WalletTransferImportContext {
+        identity,
+        ledger_state,
+        transfers_state,
+        transfers_path,
+        attest_state,
+        attest_path,
+        verifier_net,
+    } = context;
     let receipt = match parse_transfer_receipt(raw_body) {
         Ok(receipt) => receipt,
         Err(response) => return response,
@@ -2955,7 +2979,7 @@ async fn wallet_transfer_attest_remote(
                         .to_string(),
                 );
             }
-            break outcome;
+            break *outcome;
         }
         if std::time::Instant::now() >= deadline {
             return wallet_error(
@@ -7621,14 +7645,16 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
         "/api/wallet/transfers/import" if method == "POST" => {
             let raw_body = request.split("\r\n\r\n").nth(1).unwrap_or("");
             let (status, body) = wallet_transfer_import(
-                &node.identity,
                 raw_body,
-                &contribution_accounting,
-                &coin_transfers,
-                &coin_transfers_path,
-                &transfer_net,
-                &transfer_net_path,
-                &verifier_net,
+                WalletTransferImportContext {
+                    identity: &node.identity,
+                    ledger_state: &contribution_accounting,
+                    transfers_state: &coin_transfers,
+                    transfers_path: &coin_transfers_path,
+                    attest_state: &transfer_net,
+                    attest_path: &transfer_net_path,
+                    verifier_net: &verifier_net,
+                },
             );
             (status, "application/json; charset=utf-8", body)
         },
@@ -9241,7 +9267,9 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                         let distribution=state.group_senders.get(&gid).expect("sender state").distribution(&node.identity);
                                         let sender=state.group_senders.get_mut(&gid).expect("sender state");
                                         sender.encrypt(&node.identity,text.as_bytes(),timestamp).map(|sealed|(sealed,distribution)).map_err(|e|e.to_string())
-                                    }).map(|pair|{state.save(&messenger_e2e_path);pair})
+                                    }).inspect(|_| {
+                                        state.save(&messenger_e2e_path);
+                                    })
                                 }
                             }
                         };
@@ -9256,7 +9284,6 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                 // member) to members who do not have it yet.
                                 let mut key_distributed=0usize; let mut key_undistributed:Vec<String>=Vec::new();
                                 {
-                                    let distribution=distribution;
                                     if let Ok(dist_bytes)=serde_json::to_vec(&distribution){
                                         for member in &members{
                                             if member==&local{continue;}
@@ -9764,7 +9791,7 @@ async fn serve_ui(mut stream: tokio::net::TcpStream, state: UiState) -> Result<(
                                     let mut failed = Vec::new();
                                     let transfer_limit = Arc::new(tokio::sync::Semaphore::new(32));
                                     // (confirmed, unconfirmed, issue, confirmed_placement)
-                                    let mut remote_jobs: tokio::task::JoinSet<Result<(usize, usize, Option<serde_json::Value>, Option<serde_json::Value>), String>> = tokio::task::JoinSet::new();
+                                    let mut remote_jobs: RemotePlacementJobs = tokio::task::JoinSet::new();
 
                                     for (index, shard) in shards.into_iter().enumerate() {
                                         let placement = &plan.placements[index];
@@ -11263,11 +11290,11 @@ const GOSSIP_OWN_ANNOUNCEMENT_REBUILD_SECS: i64 = 600;
 fn gossip_payloads(
     planned: &[serde_json::Value],
     runtime_policy: &NetworkPolicy,
-) -> (Vec<(Vec<u8>, Vec<String>)>, Vec<String>) {
-    let mut payloads: Vec<(Vec<u8>, Vec<String>)> = Vec::new();
+) -> GossipPayloadPlan {
+    let mut payloads: GossipPayloadBatch = Vec::new();
     let mut skipped_keys: Vec<String> = Vec::new();
     let mut chunk: Vec<serde_json::Value> = Vec::new();
-    let flush = |chunk: &mut Vec<serde_json::Value>, payloads: &mut Vec<(Vec<u8>, Vec<String>)>| {
+    let flush = |chunk: &mut Vec<serde_json::Value>, payloads: &mut GossipPayloadBatch| {
         if chunk.is_empty() {
             return;
         }
@@ -11757,16 +11784,26 @@ fn repair_manifest_window(
     paths
 }
 
-async fn autonomous_repair_cycle(
-    node: &Node,
-    storage: &LocalNodeStore,
-    pending_shards: &PendingShards,
-    pending_acks: &PendingAcks,
-    storage_tracker: &PendingStorageTrackerState,
-    data_dir: &std::path::Path,
-    policy: &NetworkPolicy,
-    cycle: u64,
-) {
+struct AutonomousRepairContext<'a> {
+    node: &'a Node,
+    storage: &'a LocalNodeStore,
+    pending_shards: &'a PendingShards,
+    pending_acks: &'a PendingAcks,
+    storage_tracker: &'a PendingStorageTrackerState,
+    data_dir: &'a std::path::Path,
+    policy: &'a NetworkPolicy,
+}
+
+async fn autonomous_repair_cycle(context: AutonomousRepairContext<'_>, cycle: u64) {
+    let AutonomousRepairContext {
+        node,
+        storage,
+        pending_shards,
+        pending_acks,
+        storage_tracker,
+        data_dir,
+        policy,
+    } = context;
     if !policy.enabled || !policy.allows_stream(STORAGE_STREAM) {
         return;
     }
@@ -12424,13 +12461,15 @@ async fn run_product() -> Result<()> {
         loop {
             let policy = current_policy(&repair_policy);
             autonomous_repair_cycle(
-                &repair_node,
-                &repair_storage,
-                &repair_pending_shards,
-                &repair_pending_acks,
-                &repair_storage_tracker,
-                &repair_data_dir,
-                &policy,
+                AutonomousRepairContext {
+                    node: &repair_node,
+                    storage: &repair_storage,
+                    pending_shards: &repair_pending_shards,
+                    pending_acks: &repair_pending_acks,
+                    storage_tracker: &repair_storage_tracker,
+                    data_dir: &repair_data_dir,
+                    policy: &policy,
+                },
                 repair_cycle,
             )
             .await;
@@ -13436,7 +13475,7 @@ async fn run_product() -> Result<()> {
                                         (
                                             hex::encode(sender),
                                             now,
-                                            TransferNetPending::Outcome(outcome),
+                                            TransferNetPending::Outcome(Box::new(outcome)),
                                         ),
                                     );
                                 }
@@ -17617,7 +17656,7 @@ mod pending_bounds_tests {
     fn pending_caps_are_finite_and_shards_tighter_than_acks() {
         assert_eq!(MAX_PENDING_ACKS, 4096);
         assert_eq!(MAX_PENDING_SHARDS, 256);
-        assert!(MAX_PENDING_SHARDS < MAX_PENDING_ACKS);
+        const { assert!(MAX_PENDING_SHARDS < MAX_PENDING_ACKS); }
     }
 
     fn push_tracker() -> super::PendingStorageTrackerState {

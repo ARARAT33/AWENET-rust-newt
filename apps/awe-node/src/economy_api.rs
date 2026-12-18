@@ -638,6 +638,10 @@ pub fn allowed_methods_for_path(path: &str) -> Option<&'static str> {
     })
 }
 
+// The HTTP dispatcher injects each independently-owned state store explicitly;
+// keeping this narrow adapter parameterized avoids global state or hidden
+// singleton dependencies. The node's internal handlers use typed contexts.
+#[allow(clippy::too_many_arguments)]
 pub fn handle(
     method: &str,
     target: &str,
