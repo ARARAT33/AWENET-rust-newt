@@ -24,12 +24,12 @@ window.AWEUI.request = async function(path, options={}) {
    try{
     const response=await fetch(apiBase()+path,{...options,signal:controller.signal,cache:"no-store"});
     const body=await response.text();
-    if(!response.ok)throw new Error(body||("HTTP "+response.status));
+    if(!response.ok){const error=new Error(body||("HTTP "+response.status));error.status=response.status;throw error;}
     try{return JSON.parse(body)}catch(_){throw new Error("Invalid API response")}
    }catch(error){
     lastError=error;
     if(error.name==="AbortError")throw new Error("AWENET node request timed out");
-    if(!retryable||attempt===6||error instanceof SyntaxError)throw error;
+    if(!retryable||attempt===6||error.status||error instanceof SyntaxError)throw error;
     await new Promise(resolve=>setTimeout(resolve,350));
    }
   }
