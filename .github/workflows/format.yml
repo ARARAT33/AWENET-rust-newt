@@ -1,5 +1,7 @@
 name: Rust Format Check
 
+# Read-only gate. Formatting changes must be reviewed and committed on main;
+# CI must never push source changes or dispatch duplicate validation runs.
 concurrency:
   group: awe-format-${{ github.ref }}
   cancel-in-progress: true
@@ -21,8 +23,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   rustfmt:
@@ -32,32 +33,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Apply rustfmt on main
-        if: github.event_name != 'pull_request'
-        run: cargo fmt --all
-      - name: Commit formatting changes
-        if: github.event_name != 'pull_request'
-        shell: bash
-        run: |
-          if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -u
-            git commit -m "style: apply rustfmt across workspace"
-            git push origin HEAD:main
-          fi
-      - name: Verify Rust formatting
+      - name: Check Rust workspace formatting
         run: cargo fmt --all -- --check
-      - name: Dispatch full validation against formatted main
-        if: github.event_name != 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            for (const workflow_id of ['core.yml', 'security-audit.yml', 'cross-platform.yml']) {
-              await github.rest.actions.createWorkflowDispatch({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id,
-                ref: 'main'
-              });
-            }

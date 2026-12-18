@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MAX_TEST_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
 fn request_raw(addr: &str, request: &str) -> String {
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream
@@ -22,16 +24,18 @@ fn request_raw(addr: &str, request: &str) -> String {
         .expect("timeout");
     stream.write_all(request.as_bytes()).expect("write");
     let deadline = Instant::now() + Duration::from_secs(60);
-    let mut out = Vec::with_capacity(65536);
+    let mut out = Vec::with_capacity(64 * 1024);
     let mut buf = [0u8; 8192];
     loop {
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
+                let next_len = out.len().saturating_add(n);
+                assert!(
+                    next_len <= MAX_TEST_HTTP_RESPONSE_BYTES,
+                    "HTTP response exceeded the {MAX_TEST_HTTP_RESPONSE_BYTES}-byte test limit"
+                );
                 out.extend_from_slice(&buf[..n]);
-                if out.len() >= 65536 {
-                    break;
-                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err)
