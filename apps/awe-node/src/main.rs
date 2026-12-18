@@ -13400,7 +13400,11 @@ async fn run_product() -> Result<()> {
                                 if pending.len() < 64 {
                                     pending.insert(
                                         format!("ack:{}", ack.transfer_id),
-                                        (hex::encode(sender), now, TransferNetPending::Ack(Box::new(ack))),
+                                        (
+                                            hex::encode(sender),
+                                            now,
+                                            TransferNetPending::Ack(Box::new(ack)),
+                                        ),
                                     );
                                 }
                             }
