@@ -523,8 +523,8 @@ function render(k){
   panel("Runtime diagnostics",'<div class="terminal"><div>$ GET /api/status</div><div class="green">200 · '+esc(live.status)+'</div><div>$ node</div><div class="green">'+esc(live.node_id)+'</div><div>$ peers</div><div class="green">'+live.peers.length+' known peer(s)</div></div>','<button class="primary" id="healthBtn">Run health check</button>')+
   panel("Result",'<div id="healthResult" class="notice">Press “Run health check” to query the live node health endpoint.</div>')+gossipMetricsPanel();
  } else if(k==="awework"){
-  body=panel("AWEWORK",'<div class="notice">AWEWORK workspace shell is reserved for the connected productivity suite. No tasks, documents, calendar events or cloud integrations are fabricated while the corresponding services are not connected.</div><div class="grid">'+card("Workspace","Not connected","Integration status")+card("Projects","Unavailable","Requires workspace service")+card("Automation","Unavailable","Requires authorized runtime")+'</div>')+
-  panel("Available AWENET tools",'<div class="list"><div class="list-row"><b>Messenger</b><span>Open the peer-to-peer messaging app from the Apps launcher.</span></div><div class="list-row"><b>Files & Storage</b><span>Use the node-managed distributed storage service.</span></div><div class="list-row"><b>Groups & Channels</b><span>Manage existing AWENET communities.</span></div></div>');
+  body=panel("AWEWORK · Connected workspace",'<div class="notice">AWEWORK is the workspace hub for services running inside this AWENET node. External calendar, cloud-drive and automation providers are not claimed as connected unless configured separately.</div><div class="grid">'+card("Node",live.status.toUpperCase(),"Live local runtime")+card("Identity",live.node_id,"Current AWE node identity")+card("Peers",live.peers.length,"Known network peers")+card("Storage",live.storage.objects||0,"Node-managed stored objects")+'</div>')+
+  panel("Open connected workspace modules",'<div class="grid"><div class="card"><b>Messenger</b><p class="muted">Encrypted peer messages and calls.</p><button class="primary" data-launch-nav="messenger">Open Messenger</button></div><div class="card"><b>Files & Storage</b><p class="muted">Upload, retrieve and replicate content.</p><button class="primary" data-launch-nav="storage">Open Storage</button></div><div class="card"><b>Groups & Channels</b><p class="muted">Manage encrypted communities.</p><button class="primary" data-launch-nav="communities">Open Communities</button></div><div class="card"><b>AWENETwork</b><p class="muted">Tasks, submissions and contributor profile.</p><button class="primary" data-launch-nav="awenetwork">Open AWENETwork</button></div><div class="card"><b>Marketplace</b><p class="muted">Products, services and escrow orders.</p><button class="primary" data-launch-nav="storefront">Open Marketplace</button></div><div class="card"><b>ONEBANK</b><p class="muted">Wallet, ledger and contribution records.</p><button class="primary" data-launch-nav="onecoin">Open ONEBANK</button></div></div>');
  } else if(k==="settings"){
   body=panel("Automatic runtime",'<div class="list"><div class="list-row"><span>Node API</span><b>'+esc(apiBase())+'</b></div><div class="list-row"><span>Connection</span><b>Automatic</b></div><div class="list-row"><span>Auto refresh</span><b>5 seconds</b></div><div class="list-row"><span>Storage</span><b>Node-managed</b></div></div>')+
   resourceLimitsPanel()+
@@ -535,6 +535,12 @@ function render(k){
  bind(k);
 }
 function bind(k){
+  document.querySelectorAll("[data-launch-nav]").forEach(button=>{
+    button.onclick=()=>{
+      const target=[...document.querySelectorAll(".sidebar .nav")].find(item=>item.dataset.view===button.dataset.launchNav);
+      if(target)target.click();
+    };
+  });
   async function openBrowser(){
     const input=document.getElementById("browserUrl")?.value.trim()||"";
     const frame=document.getElementById("browserFrame");
