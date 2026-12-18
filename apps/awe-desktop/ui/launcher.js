@@ -2,10 +2,10 @@
   "use strict";
   const apps = [
     { id: "developer", label: "Developer", sub: "IDE · publish · manage sites", view: "diagnostics", icon: "</>" },
-    { id: "nodes", label: "NODE Dashboard", sub: "Nodes · groups · data centres", view: "node", icon: "N" },
+    { id: "nodes", label: "NODE Dashboard", sub: "Nodes · groups · data centres", view: "federation", icon: "N" },
     { id: "messenger", label: "Messenger", sub: "Direct and group messages", view: "messenger", icon: "M" },
-    { id: "awework", label: "AWEWORK", sub: "Workspace suite · integration pending", view: null, icon: "W" },
-    { id: "onebank", label: "ONEBANK", sub: "Financial services · backend scope pending", view: "onecoin", icon: "1" },
+    { id: "awework", label: "AWEWORK", sub: "Workspace suite · module shell", view: "awework", icon: "W" },
+    { id: "onebank", label: "ONEBANK / ONECOIN", sub: "Network economy and ledger", view: "onecoin", icon: "1" },
     { id: "nodesmap", label: "NODESMAP", sub: "Public node and link topology", view: "network", icon: "◎" },
     { id: "browser", label: "Browser", sub: "Web and AWE sites", view: "browser", icon: "◉" },
     { id: "files", label: "Files", sub: "Local and distributed storage", view: "storage", icon: "▣" },
