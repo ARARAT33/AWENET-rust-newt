@@ -31,7 +31,8 @@ This run made focused Node and desktop changes directly on `main`:
   Frontend syntax/UI contracts passed 125 Node tests and architecture
   integrity passed. The separate security workflow's `cargo audit` step
   passed; its locked test step was still running. Cross-platform package
-  builds were in progress: Linux ARM64 had passed and five targets remained.
+  builds were in progress: Linux ARM64 and Linux x64 had passed; Android,
+  macOS Intel, macOS Apple Silicon and Windows x64 remained.
 - The intermediate formatting attempt `29be321` was rejected by CI because
   a test-call prefix was duplicated; it was corrected in
   `124d6d5`. No history was rewritten.

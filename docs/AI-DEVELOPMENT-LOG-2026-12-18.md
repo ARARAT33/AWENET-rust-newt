@@ -156,9 +156,9 @@ loopback evidence, not a multi-host WAN or independent-device test.
 - Architecture integrity: passed.
 - Security workflow: `cargo audit` passed; the workflow's locked test
   step was still running at the time of this update — [run 50294251798](https://github.com/ARARAT33/AWENET/actions/runs/50294251798).
-- Cross-platform package workflow: Linux ARM64 passed; Android, Linux x64,
-  macOS Intel, macOS Apple Silicon and Windows x64 were still running —
-  [run 50294251869](https://github.com/ARARAT33/AWENET/actions/runs/50294251869).
+- Cross-platform package workflow: Linux ARM64 and Linux x64 passed;
+  Android, macOS Intel, macOS Apple Silicon and Windows x64 were still
+  running — [run 50294251869](https://github.com/ARARAT33/AWENET/actions/runs/50294251869).
 
 The source SHA is validated on Linux and Windows for format, build, unit /
 integration tests, product smoke and Clippy. Security workflow completion
