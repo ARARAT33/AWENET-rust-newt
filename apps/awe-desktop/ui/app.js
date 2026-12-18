@@ -7,6 +7,22 @@ function apiBase(){
  if(location.protocol==="http:"||location.protocol==="https:")return location.origin;
  return "http://127.0.0.1:41800";
 }
+// Shared runtime bridge: every desktop module uses the same local-node origin and request contract.
+window.AWEUI = window.AWEUI || {};
+window.AWEUI.apiBase = apiBase;
+window.AWEUI.request = async function(path, options={}) {
+ const controller = new AbortController();
+ const timer = setTimeout(() => controller.abort(), 10000);
+ try {
+  const response = await fetch(apiBase() + path, {...options, signal: controller.signal, cache: "no-store"});
+  const body = await response.text();
+  if (!response.ok) throw new Error(body || ("HTTP " + response.status));
+  try { return JSON.parse(body); } catch (_) { throw new Error("Invalid API response"); }
+ } catch (error) {
+  if (error.name === "AbortError") throw new Error("AWENET node request timed out");
+  throw error;
+ } finally { clearTimeout(timer); }
+};
 async function api(path,options={}){
  const controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),8000);
