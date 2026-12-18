@@ -1039,9 +1039,12 @@ mod tests {
         };
         let first_handle = respond_once(server);
         let second_handle = respond_once(second_server);
-        let outcome =
-            discover_reflexive(server_addr, Some(second_server_addr), Duration::from_secs(2))
-                .unwrap();
+        let outcome = discover_reflexive(
+            server_addr,
+            Some(second_server_addr),
+            Duration::from_secs(2),
+        )
+        .unwrap();
         first_handle.join().unwrap();
         second_handle.join().unwrap();
         // On loopback the route-selected local socket and both mapped
