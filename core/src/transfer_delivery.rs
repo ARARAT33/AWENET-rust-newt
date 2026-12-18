@@ -131,6 +131,10 @@ fn sanitize_id(text: &str) -> String {
 /// Self-signed receipts are not evidence and have no variant here.
 // Externally tagged on purpose: serde_json's internally-tagged
 // content buffer cannot carry the u128 atom amounts inside.
+// Keep the public receipt values inline: the externally-tagged Serde wire
+// shape is already bounded by the transfer codec, and boxing would change
+// the Rust API while adding heap churn to every evidence record.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AccrualEvidence {
@@ -825,6 +829,9 @@ impl TransferAttestRejection {
 
 /// What the verifier side answers: an attestation, or a signed
 /// refusal. There is no silent drop for a well-formed ask.
+// Preserve the public externally-tagged outcome API; the transfer codec
+// bounds serialized frames, so boxing would add an allocation per outcome.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferAttestOutcome {
@@ -1023,6 +1030,10 @@ impl TransferDeliveryAck {
 }
 
 /// One message on the transfer delivery/attestation stream.
+// Preserve the public externally-tagged message API. The codec enforces
+// a maximum frame size; boxing each variant would add heap allocations
+// without changing the serialized contract.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferNetMessage {

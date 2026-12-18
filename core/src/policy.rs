@@ -118,15 +118,17 @@ pub fn load_or_create(path: &Path) -> Result<NetworkPolicy, String> {
         // operator with a custom list must add 208 explicitly,
         // while legacy consensus on 200 keeps being accepted.
         let legacy_shared_200_default = |extra: &[u32]| {
-            let mut legacy = NetworkPolicy::default();
-            legacy.allowed_streams = vec![
-                MESSENGER_STREAM,
-                crate::data_plane::STORAGE_STREAM,
-                crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM_LEGACY,
-                ONECOIN_TRANSFER_STREAM,
-                crate::verifier_transport::VERIFIER_TRANSPORT_STREAM,
-                crate::marketplace_sync::MARKETPLACE_SYNC_STREAM,
-            ];
+            let mut legacy = NetworkPolicy {
+                allowed_streams: vec![
+                    MESSENGER_STREAM,
+                    crate::data_plane::STORAGE_STREAM,
+                    crate::onecoin_consensus_runtime::ONECOIN_CONSENSUS_STREAM_LEGACY,
+                    ONECOIN_TRANSFER_STREAM,
+                    crate::verifier_transport::VERIFIER_TRANSPORT_STREAM,
+                    crate::marketplace_sync::MARKETPLACE_SYNC_STREAM,
+                ],
+                ..NetworkPolicy::default()
+            };
             legacy.allowed_streams.extend_from_slice(extra);
             legacy
         };
@@ -321,8 +323,10 @@ mod tests {
         // Pre-renumber default: stream 200 listed twice (storage +
         // consensus), no 208. It migrates to the current default.
         let shared_200_path = root.join("shared-200-policy.json");
-        let mut shared_200 = NetworkPolicy::default();
-        shared_200.allowed_streams = vec![100, 200, 200, 201, 202, 203, 204, 205, 206, 207];
+        let shared_200 = NetworkPolicy {
+            allowed_streams: vec![100, 200, 200, 201, 202, 203, 204, 205, 206, 207],
+            ..NetworkPolicy::default()
+        };
         save(&shared_200, &shared_200_path).unwrap();
         let migrated_208 = load_or_create(&shared_200_path).unwrap();
         assert_eq!(migrated_208, NetworkPolicy::default());

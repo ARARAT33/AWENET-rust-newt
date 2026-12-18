@@ -203,7 +203,9 @@ impl PendingStorageTracker {
         }
         for _ in 0..REQUEST_ID_ATTEMPTS {
             let id = RequestId::generate()?;
-            if !self.pending.contains_key(&id.0) {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.pending.entry(id.0)
+            {
                 let request = PendingStorageRequest {
                     request_id: id,
                     expected_peer: expected_peer.to_string(),
@@ -215,7 +217,7 @@ impl PendingStorageTracker {
                     deadline_tick: now_tick.saturating_add(ttl_ticks),
                     state: PendingState::Waiting,
                 };
-                self.pending.insert(id.0, request.clone());
+                entry.insert(request.clone());
                 return Ok(request);
             }
         }

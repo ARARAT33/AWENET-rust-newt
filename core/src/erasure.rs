@@ -326,7 +326,12 @@ impl Field for Gf16 {
             return;
         }
         let log_coef = GF16_LOG[coef as usize] as usize;
-        for (o, i) in out.chunks_exact_mut(2).zip(input.chunks_exact(2)) {
+        for (o, i) in out
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(input.as_chunks::<2>().0)
+        {
             let symbol = u16::from_le_bytes([i[0], i[1]]);
             if symbol != 0 {
                 let sum = log_coef + GF16_LOG[symbol as usize] as usize;
@@ -337,7 +342,7 @@ impl Field for Gf16 {
         }
     }
     fn valid_shard_len(len: usize) -> bool {
-        len % 2 == 0
+        len.is_multiple_of(2)
     }
     fn add_mul_row(coef: u16, src: &[u16], dst: &mut [u16]) {
         if coef == 0 {
@@ -824,8 +829,8 @@ mod tests {
 
         // Too few present.
         let mut shards: Vec<Option<Vec<u8>>> = encoded.iter().cloned().map(Some).collect();
-        for index in 0..8 {
-            shards[index] = None;
+        for shard in shards.iter_mut().take(8) {
+            *shard = None;
         }
         assert_eq!(
             rs.reconstruct(&mut shards).err(),

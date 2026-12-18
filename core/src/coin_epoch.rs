@@ -449,7 +449,7 @@ mod tests {
         let simulated_at = nov_end + SIMULATED_PAYOUT_DELAY_SECS;
 
         // During November: awaiting close.
-        let report = monthly_cycle_report(&[nov.clone()], 1_700_000_000);
+        let report = monthly_cycle_report(std::slice::from_ref(&nov), 1_700_000_000);
         let row = &report.payout_schedule_simulation[0];
         assert_eq!(row.epoch, "2023-11");
         assert_eq!(row.stage, "awaiting_epoch_close");
@@ -458,7 +458,7 @@ mod tests {
 
         // After close, before the simulated moment: scheduled
         // simulation (December's own row is also present).
-        let report = monthly_cycle_report(&[nov.clone()], nov_end + 86_400);
+        let report = monthly_cycle_report(std::slice::from_ref(&nov), nov_end + 86_400);
         let row = report
             .payout_schedule_simulation
             .iter()

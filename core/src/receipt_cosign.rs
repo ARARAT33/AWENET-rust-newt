@@ -662,6 +662,10 @@ impl CoSignRejection {
 // Externally tagged on purpose: internally tagged enums buffer
 // their content, and serde_json's content buffer cannot carry the
 // u128 atom amounts inside a receipt.
+// Keep these public, externally-tagged payloads inline for Rust API
+// compatibility. Transport frames are size-bounded; boxing each outcome
+// would add per-message heap allocations without changing the wire shape.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CoSignOutcome {

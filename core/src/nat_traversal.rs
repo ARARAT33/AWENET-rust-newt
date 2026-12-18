@@ -132,7 +132,7 @@ fn parse_header(bytes: &[u8]) -> Result<(u16, [u8; 12]), StunError> {
     }
     let msg_type = u16::from_be_bytes([bytes[0], bytes[1]]);
     let length = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
-    if length % 4 != 0 || HEADER_LEN + length > bytes.len() {
+    if !length.is_multiple_of(4) || HEADER_LEN + length > bytes.len() {
         return Err(StunError::BadLength);
     }
     let cookie = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -253,7 +253,7 @@ impl NatKind {
 /// Classify from observations made from the *same* local socket.
 /// `second` must come from a different STUN server than `first`.
 pub fn classify_nat(local: SocketAddr, first: SocketAddr, second: Option<SocketAddr>) -> NatKind {
-    if first == local && second.map_or(true, |s| s == local) {
+    if first == local && second.is_none_or(|s| s == local) {
         return NatKind::NoNat;
     }
     match second {

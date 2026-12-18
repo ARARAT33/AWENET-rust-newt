@@ -1842,7 +1842,7 @@ mod tests {
         let mut tracker = GossipRelayTracker::default();
 
         // First contact: full send of everything current.
-        let plan = tracker.plan("peer-1", &[a.clone()], now);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now);
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a.clone()]);
         tracker.record_sent("peer-1", &[gossip_announcement_key(&a)], true, now);
@@ -1853,7 +1853,7 @@ mod tests {
 
         // Nothing changed and the send was acked: empty delta,
         // nothing goes on the wire.
-        let plan = tracker.plan("peer-1", &[a.clone()], now + 5);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + 5);
         assert!(!plan.full);
         assert!(plan.announcements.is_empty());
 
@@ -1900,7 +1900,7 @@ mod tests {
         assert_eq!(plan.announcements, vec![a_fresher, b.clone()]);
 
         // A different peer is independent: first contact is full.
-        let plan = tracker.plan("peer-2", &[b.clone()], now + 30);
+        let plan = tracker.plan("peer-2", std::slice::from_ref(&b), now + 30);
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![b]);
     }
@@ -1920,20 +1920,20 @@ mod tests {
         // then planning resumes (delta here: nothing new).
         tracker.record_failure("peer-1", now + 5);
         assert!(tracker
-            .plan("peer-1", &[a.clone()], now + 5)
+            .plan("peer-1", std::slice::from_ref(&a), now + 5)
             .announcements
             .is_empty());
         assert!(tracker
             .plan(
                 "peer-1",
-                &[a.clone()],
+                std::slice::from_ref(&a),
                 now + 5 + GOSSIP_SEND_FAILURE_BACKOFF_SECS - 1
             )
             .announcements
             .is_empty());
         let resumed = tracker.plan(
             "peer-1",
-            &[a.clone()],
+            std::slice::from_ref(&a),
             now + 5 + GOSSIP_SEND_FAILURE_BACKOFF_SECS,
         );
         assert!(!resumed.full);
@@ -1941,8 +1941,8 @@ mod tests {
 
         // Disconnect forgets the peer: a reconnect gets a full
         // send, not a delta against a possibly wiped registry.
-        tracker.retain_connected(&std::collections::BTreeSet::new(), &[a.clone()]);
-        let plan = tracker.plan("peer-1", &[a.clone()], now + 10);
+        tracker.retain_connected(&std::collections::BTreeSet::new(), std::slice::from_ref(&a));
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + 10);
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a.clone()]);
 
@@ -1958,7 +1958,7 @@ mod tests {
         let connected: std::collections::BTreeSet<String> =
             ["peer-1".to_string()].into_iter().collect();
         tracker.retain_connected(&connected, &[]);
-        let plan = tracker.plan("peer-1", &[a.clone()], now + 10);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + 10);
         assert!(!plan.full);
         assert_eq!(plan.announcements, vec![a]);
     }
@@ -2049,8 +2049,8 @@ mod tests {
         assert_eq!(tracker.metrics(now), GossipRelayMetrics::default());
 
         // Ack from an untracked peer: all unmatched, no state created.
-        assert_eq!(tracker.record_ack("ghost", &[key.clone()]), 0);
-        tracker.record_sent("peer-1", &[key.clone()], true, now);
+        assert_eq!(tracker.record_ack("ghost", std::slice::from_ref(&key)), 0);
+        tracker.record_sent("peer-1", std::slice::from_ref(&key), true, now);
         tracker.record_skipped("peer-1", &["oversized:key".to_string()]);
         tracker.record_failure("peer-2", now);
         // Mixed ack: one settles, one was never pending.
@@ -2059,7 +2059,7 @@ mod tests {
             1
         );
         // Duplicate ack settles nothing and counts unmatched.
-        assert_eq!(tracker.record_ack("peer-1", &[key.clone()]), 0);
+        assert_eq!(tracker.record_ack("peer-1", std::slice::from_ref(&key)), 0);
 
         let m = tracker.metrics(now);
         assert_eq!(m.peers_tracked, 2);
@@ -2089,48 +2089,48 @@ mod tests {
         // nothing and does not suppress the first (full) send:
         // announcements are public, so knowing a key is not
         // evidence of receipt.
-        assert_eq!(tracker.record_ack("peer-1", &[key.clone()]), 0);
-        let plan = tracker.plan("peer-1", &[a.clone()], now);
+        assert_eq!(tracker.record_ack("peer-1", std::slice::from_ref(&key)), 0);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now);
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a.clone()]);
 
         // Transport accepted the send: pending, not delivered.
         // While the ack window is open nothing is re-planned...
-        tracker.record_sent("peer-1", &[key.clone()], true, now);
+        tracker.record_sent("peer-1", std::slice::from_ref(&key), true, now);
         assert!(tracker
-            .plan("peer-1", &[a.clone()], now + GOSSIP_ACK_TIMEOUT_SECS - 1)
+            .plan("peer-1", std::slice::from_ref(&a), now + GOSSIP_ACK_TIMEOUT_SECS - 1)
             .announcements
             .is_empty());
         // ...but an ack from a different peer settles nothing,
         // and once the window passes unacked the key is planned
         // again: a lost ack (or a peer that never acks) loses
         // nothing and is never recorded as delivered.
-        assert_eq!(tracker.record_ack("peer-2", &[key.clone()]), 0);
+        assert_eq!(tracker.record_ack("peer-2", std::slice::from_ref(&key)), 0);
         assert_eq!(
             tracker.record_ack("peer-1", &["unknown:key".to_string()]),
             0
         );
         let retry_at = now + GOSSIP_ACK_TIMEOUT_SECS;
-        let plan = tracker.plan("peer-1", &[a.clone()], retry_at);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), retry_at);
         assert!(!plan.full);
         assert_eq!(plan.announcements, vec![a.clone()]);
 
         // Re-send, then the real ack settles exactly that key;
         // a duplicate ack afterwards settles nothing more.
-        tracker.record_sent("peer-1", &[key.clone()], false, retry_at);
-        assert_eq!(tracker.record_ack("peer-1", &[key.clone()]), 1);
-        assert_eq!(tracker.record_ack("peer-1", &[key.clone()]), 0);
+        tracker.record_sent("peer-1", std::slice::from_ref(&key), false, retry_at);
+        assert_eq!(tracker.record_ack("peer-1", std::slice::from_ref(&key)), 1);
+        assert_eq!(tracker.record_ack("peer-1", std::slice::from_ref(&key)), 0);
         // Delivered: no delta re-send even long past the ack
         // timeout, until the full-refresh backstop comes due.
         assert!(tracker
             .plan(
                 "peer-1",
-                &[a.clone()],
+                std::slice::from_ref(&a),
                 retry_at + GOSSIP_ACK_TIMEOUT_SECS + 1
             )
             .announcements
             .is_empty());
-        let plan = tracker.plan("peer-1", &[a.clone()], now + GOSSIP_FULL_REFRESH_SECS);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + GOSSIP_FULL_REFRESH_SECS);
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a.clone()]);
 
@@ -2138,13 +2138,13 @@ mod tests {
         // the reconnecting peer gets a full send again.
         tracker.record_sent(
             "peer-1",
-            &[key.clone()],
+            std::slice::from_ref(&key),
             true,
             now + GOSSIP_FULL_REFRESH_SECS,
         );
-        tracker.retain_connected(&std::collections::BTreeSet::new(), &[a.clone()]);
+        tracker.retain_connected(&std::collections::BTreeSet::new(), std::slice::from_ref(&a));
         assert_eq!(tracker.record_ack("peer-1", &[key]), 0);
-        let plan = tracker.plan("peer-1", &[a.clone()], now + GOSSIP_FULL_REFRESH_SECS + 5);
+        let plan = tracker.plan("peer-1", std::slice::from_ref(&a), now + GOSSIP_FULL_REFRESH_SECS + 5);
         assert!(plan.full);
         assert_eq!(plan.announcements, vec![a]);
     }
